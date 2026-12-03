@@ -1,0 +1,206 @@
+"""e-Advisor·레인보우 응답(JSON/HTML)을 자료형으로 바꾸는 순수 함수 모음.
+
+네트워크를 쓰지 않으므로 저장해 둔 응답 샘플로 바로 테스트할 수 있다.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import date, datetime, timedelta, timezone
+from typing import Optional
+from urllib.parse import parse_qs, urljoin, urlparse
+
+from bs4 import BeautifulSoup
+
+from .models import AcademicEvent, Assignment, Attendance, Program
+
+KST = timezone(timedelta(hours=9))
+RAINBOW_BASE = "https://rainbow.cau.ac.kr"
+
+
+def stable_key(*parts: str) -> str:
+    raw = "|".join(p.strip() for p in parts if p is not None)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+# ---------------------------------------------------------------- e-Advisor 학습일정
+_UTC_STAMP = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2})(\d{2})Z$")
+
+
+def parse_utc_stamp(value: Optional[str]) -> Optional[datetime]:
+    """'2026-12-06T1459Z' 형식(UTC)을 KST datetime으로 바꾼다. 값이 없으면('TZ' 등) None."""
+    if not value:
+        return None
+    m = _UTC_STAMP.match(value.strip())
+    if not m:
+        return None
+    y, mo, d, h, mi = map(int, m.groups())
+    return datetime(y, mo, d, h, mi, tzinfo=timezone.utc).astimezone(KST)
+
+
+def parse_assignments(data: dict) -> list[Assignment]:
+    """selectPresSchedList.do 응답(memPreschedList)을 Assignment 목록으로."""
+    items = data.get("memPreschedList") or data.get("toDoSchedInfo") or []
+    out: dict[str, Assignment] = {}
+    for it in items:
+        title = (it.get("schedTodo") or "").strip()
+        if not title:
+            continue
+        course_no = str(it.get("sbjtNo") or "")
+        key = stable_key(course_no, title)
+        out[key] = Assignment(
+            key=key,
+            course=(it.get("sbjtNoNm") or "").strip(),
+            course_no=course_no,
+            title=title,
+            kind=(it.get("schedDetailTypeNm") or "일정").strip(),
+            start=parse_utc_stamp(it.get("schedFrDate2")),
+            due=parse_utc_stamp(it.get("schedToDate2")),
+            done=(it.get("doneYn") == "Y"),
+            source=it.get("source") or "",
+        )
+    return sorted(out.values(), key=lambda a: (a.due is None, a.due or datetime.max.replace(tzinfo=KST)))
+
+
+# ---------------------------------------------------------------- e-Advisor 학사일정
+def _parse_full_date(v: Optional[str]) -> Optional[date]:
+    if not v:
+        return None
+    digits = re.sub(r"\D", "", str(v))
+    if len(digits) >= 8:
+        try:
+            return date(int(digits[:4]), int(digits[4:6]), int(digits[6:8]))
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_md(v: Optional[str], year: int) -> Optional[date]:
+    m = re.match(r"^\s*(\d{1,2})\.(\d{1,2})", v or "")
+    if not m:
+        return None
+    try:
+        return date(year, int(m.group(1)), int(m.group(2)))
+    except ValueError:
+        return None
+
+
+def parse_academic(data: dict, today: Optional[date] = None) -> list[AcademicEvent]:
+    """selectAcademicCalendarList.do 응답(memAcademicCalendar)."""
+    today = today or datetime.now(KST).date()
+    out = []
+    for it in data.get("memAcademicCalendar") or []:
+        title = (it.get("menuNm") or "").strip()
+        start = _parse_full_date(it.get("frDt"))
+        end = _parse_full_date(it.get("toDt"))
+        if start is None:  # 'MM.DD' 형식만 있을 때: 연도 추정
+            year = int(it.get("year") or today.year)
+            start = _parse_md(it.get("frDt2"), year)
+            end = _parse_md(it.get("toDt2"), year)
+            if start and end and end < start:      # 12.01 ~ 01.04 처럼 해를 넘김
+                end = end.replace(year=end.year + 1)
+        if not title or start is None:
+            continue
+        end = end or start
+        out.append(AcademicEvent(key=stable_key("acad", title, start.isoformat()),
+                                 title=title, start=start, end=end))
+    return out
+
+
+# ---------------------------------------------------------------- e-Advisor 출결
+def parse_attendance(html: str, course: str, course_no: str) -> Attendance:
+    """getSubjectInfo.do 응답 HTML에서 '전자출결'·'이클래스'의 결석·지각 횟수를 읽는다."""
+    soup = BeautifulSoup(html, "html.parser")
+    counts: dict[str, dict[str, int]] = {}
+    box = soup.select_one("div.attitude")
+    if box:
+        for col in box.select("div.col"):
+            label_el = col.find("span")
+            label = label_el.get_text(" ", strip=True) if label_el else "출결"
+            label = label.replace("바로가기", "").strip() or "출결"
+            c = {}
+            for li in col.select("li"):
+                strong = li.find("strong")
+                if not strong:
+                    continue
+                name = li.get_text(" ", strip=True).replace(strong.get_text(strip=True), "").strip()
+                try:
+                    c[name] = int(strong.get_text(strip=True))
+                except ValueError:
+                    continue
+            if c:
+                counts[label] = c
+    return Attendance(course=course, course_no=course_no, counts=counts)
+
+
+def attendance_changes(prev: dict, cur: list[Attendance]) -> list[str]:
+    """이전 스냅샷({과목번호: counts})과 비교해 늘어난 결석·지각을 사람이 읽을 문장으로."""
+    msgs = []
+    for a in cur:
+        before = prev.get(a.course_no) or {}
+        for src, c in a.counts.items():
+            for kind, n in c.items():
+                old = (before.get(src) or {}).get(kind, 0)
+                if n > old:
+                    msgs.append(f"{a.course} — {src} {kind} {old}회 → {n}회")
+    return msgs
+
+
+# ---------------------------------------------------------------- 레인보우 비교과
+_DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+
+
+def _period(text: str) -> tuple[Optional[date], Optional[date]]:
+    ds = [date(int(y), int(m), int(d)) for y, m, d in _DATE.findall(text or "")]
+    if not ds:
+        return None, None
+    return ds[0], ds[-1]
+
+
+def is_rainbow_auth_error(url: str, html: str) -> bool:
+    return ("autherror" in url) or ("loginnew" in url) or ("lecturegroupid=" not in html)
+
+
+def parse_rainbow_list(html: str) -> list[Program]:
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for tr in soup.select("table tbody tr"):
+        a = tr.select_one('a[href*="lecturegroupid="]')
+        tds = tr.find_all("td", recursive=False)
+        if not a or len(tds) < 7:
+            continue
+        href = a.get("href", "")
+        gid = (parse_qs(urlparse(href).query).get("lecturegroupid") or [""])[0]
+        if not gid:
+            continue
+        a_start, a_end = _period(tds[2].get_text(" ", strip=True))
+        c_start, c_end = _period(tds[3].get_text(" ", strip=True))
+        comps = [img.get("alt", "").strip() for img in tds[4].find_all("img") if img.get("alt")]
+        out.append(Program(
+            id=gid,
+            no=tds[0].get_text(strip=True),
+            title=a.get_text(" ", strip=True),
+            url=urljoin(RAINBOW_BASE, href),
+            apply_start=a_start, apply_end=a_end,
+            course_start=c_start, course_end=c_end,
+            competencies=comps,
+            mileage=tds[5].get_text(" ", strip=True),
+            status=tds[6].get_text(" ", strip=True),
+        ))
+    return out
+
+
+def parse_rainbow_detail(html: str, limit: int = 1500) -> str:
+    """상세 페이지에서 과정유형~강좌내용 부분만 잘라 낸다(메뉴 텍스트 제외)."""
+    soup = BeautifulSoup(html, "html.parser")
+    root = soup.select_one("#container") or soup.body or soup
+    text = re.sub(r"\s+", " ", root.get_text(" ", strip=True))
+    start = text.find("과정유형")
+    if start < 0:
+        start = 0
+    end = len(text)
+    for marker in ("회차 보기", "신청 목록", "목록 검색"):
+        i = text.find(marker, start)
+        if i > 0:
+            end = min(end, i)
+    return text[start:end][:limit].strip()

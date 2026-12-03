@@ -1,0 +1,35 @@
+# 이 파일을 config.toml 로 복사한 뒤 값을 고쳐 쓰세요.
+
+[user]
+# 알림을 받을 Gmail 주소 (구글 로그인한 계정에서 이 주소로 보냅니다)
+email = "your.name@gmail.com"
+campus = "다빈치캠퍼스(안성)"
+# AI가 비교과 관련도를 판단할 때 읽는 자기소개. 자유롭게 고치세요.
+profile = """
+중앙대학교 예술공학부 2학년 학부생, 소프트웨어학부 복수전공.
+진로: 시스템 프로그래밍, 임베디드 시스템, 운영체제·커널, 하드웨어-소프트웨어 인터페이스, 하드웨어 보안.
+목표 기업: 반도체·하드웨어 기업(Qualcomm, AMD, Intel 등).
+관심 활동: 해커톤·공모전, 인턴십·현장실습, 학부연구생, 개발 실습 캠프, 관련 자격증.
+"""
+
+[google]
+credentials_file = "credentials.json"   # Google Cloud에서 받은 OAuth 클라이언트(데스크톱 앱) 파일
+calendar_name = "CAU 학사 (자동)"        # 이 이름으로 새 캘린더를 만들어 그 안에만 씁니다
+write_ics = true                         # data/cau_calendar.ics 도 함께 저장
+
+[ollama]
+host = "http://localhost:11434"
+model = "qwen2.5:7b"
+
+[rainbow]
+pages = 3                 # 최신 목록 몇 쪽까지 볼지 (1쪽 = 10건)
+threshold = 7             # 관련도 몇 점 이상이면 추천할지 (0~10)
+max_details_per_run = 15  # 한 번 실행에 상세 페이지를 최대 몇 개 읽을지
+
+[notify]
+due_soon_hours = 48       # 몇 시간 안 마감을 '임박'으로 볼지
+digest_hour = 8           # 이 시각 이후 첫 실행 때 하루 브리핑 메일을 보냄
+
+[browser]
+channel = "msedge"        # Windows에 기본 설치된 Edge 사용. 크롬이면 "chrome"
+login_timeout_sec = 300   # 로그인 창을 띄우고 기다리는 시간(초)

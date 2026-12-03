@@ -1,0 +1,196 @@
+"""명령줄 진입점.
+
+  python -m cau_assistant google-auth     구글 로그인(캘린더·Gmail 권한) 한 번
+  python -m cau_assistant login           e-Advisor·레인보우에 직접 로그인해 세션 저장
+  python -m cau_assistant run             수집 → AI 판단 → 캘린더 등록 → Gmail 알림
+  python -m cau_assistant run --dry-run   구글에 아무것도 보내지 않고 결과만 확인
+  python -m cau_assistant test-ollama     Ollama 연결·모델 확인
+  python -m cau_assistant test-mail       나에게 시험 메일 보내기
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from datetime import datetime
+
+from . import ai, notify, pipeline, state as st
+from .config import DATA, load
+from .parse import KST
+
+log = logging.getLogger("cau_assistant")
+
+
+def _setup_logging(verbose: bool):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        pass
+    DATA.mkdir(exist_ok=True)
+    fmt = "%(asctime)s %(levelname)s %(message)s"
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, format=fmt,
+                        handlers=[logging.StreamHandler(sys.stdout),
+                                  logging.FileHandler(DATA / "run.log", encoding="utf-8")])
+
+
+def _llm(cfg):
+    llm = ai.Ollama(cfg.ollama_host, cfg.ollama_model)
+    if llm.available():
+        return llm
+    log.warning("Ollama(%s, %s)를 쓸 수 없어 키워드 판단으로 대신합니다.", cfg.ollama_host, cfg.ollama_model)
+    return None
+
+
+def cmd_google_auth(cfg, args):
+    from .google_api import get_credentials
+    get_credentials(cfg.google_credentials, interactive=True)
+    print("구글 인증 완료: data/google_token.json 저장")
+
+
+def cmd_login(cfg, args):
+    from .browser import CauSession
+    with CauSession(cfg, headless=False) as s:
+        s.ensure_eadvisor(interactive=True)
+        s.ensure_rainbow(interactive=True)
+    print("로그인 세션을 data/auth_state.json에 저장했습니다.")
+
+
+def cmd_test_ollama(cfg, args):
+    llm = ai.Ollama(cfg.ollama_host, cfg.ollama_model)
+    if not llm.available():
+        print(f"실패: {cfg.ollama_host} 에서 모델 '{cfg.ollama_model}'을 찾지 못했습니다."
+              f"\n  → Ollama 실행 여부 확인, `ollama pull {cfg.ollama_model}`")
+        return 1
+    from .models import Program
+    p = Program(id="t", no="0", title="[SW중심대학] 임베디드 리눅스 디바이스 드라이버 실습 캠프", url="",
+                apply_start=None, apply_end=None, course_start=None, course_end=None,
+                detail="대상: 다빈치캠퍼스 학부생. 라즈베리파이로 GPIO 드라이버 작성 실습.")
+    ai.judge_programs(llm, cfg.profile, cfg.campus, [p])
+    print(f"성공: {cfg.ollama_model} → 관련도 {p.score}/10, 신청가능 {p.eligible}, 이유: {p.reason}")
+    return 0
+
+
+def cmd_test_mail(cfg, args):
+    from .google_api import get_credentials, send_mail
+    creds = get_credentials(cfg.google_credentials, interactive=True)
+    send_mail(creds, cfg.email, "[CAU 학사 비서] 시험 메일", "<p>메일 발송이 정상 동작합니다.</p>")
+    print(f"{cfg.email} 로 시험 메일을 보냈습니다.")
+
+
+def cmd_run(cfg, args):
+    from .browser import CauSession, LoginRequired
+    from .collect import collect_eadvisor, collect_rainbow
+
+    now = datetime.now(KST)
+    state = st.load()
+    ead, programs, errors = None, None, []
+
+    with CauSession(cfg, headless=not args.show_browser) as s:
+        try:
+            s.ensure_eadvisor(interactive=not args.no_interactive)
+            ead = collect_eadvisor(s)
+        except LoginRequired as e:
+            errors.append(("login", f"e-Advisor: {e}"))
+        except Exception as e:  # noqa: BLE001
+            log.exception("e-Advisor 수집 실패")
+            errors.append(("error", f"e-Advisor 수집 실패: {e}"))
+        if not args.skip_rainbow:
+            try:
+                s.ensure_rainbow(interactive=not args.no_interactive)
+                programs = collect_rainbow(s, cfg.rainbow_pages, set(state["seen_programs"]),
+                                           cfg.rainbow_max_details)
+            except LoginRequired as e:
+                errors.append(("login", f"레인보우: {e}"))
+            except Exception as e:  # noqa: BLE001
+                log.exception("레인보우 수집 실패")
+                errors.append(("error", f"레인보우 수집 실패: {e}"))
+
+    llm = _llm(cfg)
+    res = pipeline.process(cfg, state, ead, programs, llm, now)
+
+    # ---- 결과 기록(공모전 증빙·디버깅용)
+    snapshot = {
+        "run_at": now.isoformat(),
+        "errors": [m for _, m in errors],
+        "assignments": [a.to_dict() for a in (ead or {}).get("assignments", [])],
+        "academic": [e.to_dict() for e in (ead or {}).get("academic", [])],
+        "attendance": [a.to_dict() for a in (ead or {}).get("attendance", [])],
+        "programs_judged_this_run": [p.to_dict() for p in res.judged],
+        "recommended": [p.to_dict() for p in res.recommended_all],
+        "attendance_changes": res.att_changes,
+        "calendar_events": len(res.events),
+        "mail": {"send": res.send_mail, "reason": res.mail_reason, "briefing": res.briefing},
+    }
+    (DATA / "last_run.json").write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+    if cfg.write_ics:
+        from .ics import write_ics
+        write_ics(res.events, DATA / "cau_calendar.ics", cfg.calendar_name)
+
+    print(f"\n과제 {len(snapshot['assignments'])}건 · 학사일정 {len(snapshot['academic'])}건 · "
+          f"출결 {len(snapshot['attendance'])}과목 · 추천 비교과 {len(res.recommended_all)}건 "
+          f"(새 추천 {len(res.recommended_new)}건) · 캘린더 일정 {len(res.events)}건")
+    for p in res.recommended_new:
+        print(f"  🌈 {p.score}/10 {p.title} — {p.reason}")
+    for a in res.due_soon:
+        print(f"  ⏰ {a.course} / {a.title} / {a.due:%m-%d %H:%M}")
+    for m in res.att_changes:
+        print(f"  🚨 {m}")
+
+    if args.dry_run:
+        print(f"\n[dry-run] 구글 캘린더·Gmail에는 보내지 않았습니다. 메일 발송 조건: "
+              f"{res.mail_reason or '없음'}\n결과: data/last_run.json, data/cau_calendar.ics")
+        if res.briefing:
+            print("\n[AI 브리핑]\n" + res.briefing)
+        st.save(state)
+        return 0
+
+    # ---- 구글 캘린더 + Gmail
+    from .google_api import Calendar, get_credentials, send_mail
+    creds = get_credentials(cfg.google_credentials, interactive=not args.no_interactive)
+    cal_stats = {}
+    if not args.no_calendar and res.events:
+        cal_stats = Calendar(creds, cfg.calendar_name, state.setdefault("google", {})).sync(res.events)
+        log.info("캘린더 반영: %s", cal_stats)
+
+    login_errors = [m for kind, m in errors if kind == "login"]
+    if login_errors and state.get("last_login_alert") != now.date().isoformat() and not args.no_mail:
+        send_mail(creds, cfg.email, "[CAU 학사 비서] 학교 시스템 로그인이 필요합니다",
+                  notify.login_needed_html(" / ".join(login_errors)))
+        state["last_login_alert"] = now.date().isoformat()
+
+    if res.send_mail and not args.no_mail and cfg.email:
+        subject = notify.build_subject(now, res.due_soon, res.recommended_new, res.att_changes)
+        html = notify.build_html(now, res.briefing, res.due_soon, res.week, res.att_changes,
+                                 res.recommended_new, res.new_assignments, cal_stats)
+        send_mail(creds, cfg.email, subject, html)
+        pipeline.mark_mailed(state, res, now)
+        log.info("메일 발송: %s (%s)", subject, res.mail_reason)
+
+    st.save(state)
+    return 1 if errors and ead is None and programs is None else 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="cau_assistant", description="CAU 학사 비서")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("google-auth", help="구글 로그인(캘린더·Gmail 권한)")
+    sub.add_parser("login", help="e-Advisor·레인보우에 직접 로그인해 세션 저장")
+    sub.add_parser("test-ollama", help="Ollama 연결 확인")
+    sub.add_parser("test-mail", help="시험 메일 보내기")
+    r = sub.add_parser("run", help="수집 → AI → 캘린더·메일")
+    r.add_argument("--dry-run", action="store_true", help="구글에 보내지 않고 결과만 확인")
+    r.add_argument("--no-mail", action="store_true")
+    r.add_argument("--no-calendar", action="store_true")
+    r.add_argument("--skip-rainbow", action="store_true")
+    r.add_argument("--show-browser", action="store_true", help="처음부터 브라우저 창을 보이게 실행")
+    r.add_argument("--no-interactive", action="store_true",
+                   help="세션이 끊겨도 로그인 창을 띄우지 않고 메일로만 알림")
+    args = ap.parse_args(argv)
+
+    _setup_logging(args.verbose)
+    cfg = load()
+    handler = {"google-auth": cmd_google_auth, "login": cmd_login, "run": cmd_run,
+               "test-ollama": cmd_test_ollama, "test-mail": cmd_test_mail}[args.cmd]
+    return handler(cfg, args) or 0

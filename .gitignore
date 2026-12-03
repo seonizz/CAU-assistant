@@ -1,0 +1,6 @@
+# 개인정보·인증 정보: 절대 공유하지 마세요
+config.toml
+credentials.json
+data/
+__pycache__/
+*.pyc
