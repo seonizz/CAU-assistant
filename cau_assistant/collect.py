@@ -14,15 +14,20 @@ STATE_PAGE = f"{EADV}/learningSupport/currentstate/main.do"
 
 
 def collect_eadvisor(s: CauSession) -> dict:
-    # 1) 학번은 페이지 전역 변수 pStdNo에서 읽는다(설정에 따로 적을 필요 없음)
+    # 1) 화면이 쓰는 stdNo 값을 그대로 넘긴다. 이 값은 보통 빈 문자열이고,
+    #    서버는 학번 파라미터가 아니라 로그인 세션으로 학생을 구분한다.
     s.goto(SCHED_PAGE)
-    std_no = s.evaluate("() => window.pStdNo || ''")
-    if not std_no:
-        raise RuntimeError("학번(pStdNo)을 찾지 못했습니다. e-Advisor 화면 구조가 바뀌었을 수 있습니다.")
+    std_no = s.evaluate("() => (typeof pStdNo !== 'undefined' && pStdNo) ? String(pStdNo) : ''")
 
     # 2) 학습일정(과제·퀴즈·토론) 전체
-    sched = s.post_form(f"{EADV}/learningSupport/schedule/ajax/selectPresSchedList.do",
-                        {"stdNo": std_no}, referer=SCHED_PAGE).json()
+    resp = s.post_form(f"{EADV}/learningSupport/schedule/ajax/selectPresSchedList.do",
+                       {"stdNo": std_no}, referer=SCHED_PAGE)
+    try:
+        sched = resp.json()
+    except Exception as e:  # noqa: BLE001  JSON이 아니면 로그인 화면(HTML)으로 튕긴 것
+        raise RuntimeError("e-Advisor 학습일정 응답이 JSON이 아닙니다(로그인 세션 만료 가능).") from e
+    if "memPreschedList" not in sched:
+        raise RuntimeError(f"e-Advisor 학습일정 응답 형식이 예상과 다릅니다: {list(sched)[:5]}")
     assignments = parse.parse_assignments(sched)
     s.polite_pause()
 
