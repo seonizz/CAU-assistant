@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 from cau_assistant import events, ics, notify, pipeline
-from cau_assistant.parse import (KST, attendance_changes, parse_academic, parse_artech_list,
+from cau_assistant.parse import (KST, attendance_changes, parse_course_buttons, parse_academic, parse_artech_list,
                                  parse_assignments, parse_attendance, parse_cse_detail, parse_cse_list,
                                  parse_enotice_list, parse_rainbow_detail, parse_rainbow_list,
                                  parse_utc_stamp)
@@ -195,3 +195,11 @@ def test_no_digest_when_nothing_collected():
     state = _empty_state()
     res = pipeline.process(_cfg(), state, None, None, None, None, datetime(2026, 12, 3, 17, 0, tzinfo=KST))
     assert res.digest is None and state["last_digest_at"] == ""
+
+
+def test_course_buttons():
+    html = """<ul class="subject-list"><li><button type="button" onclick="setSubjectInfo(this);" data-year="2026"
+    data-shtm="2" data-campcd="2" data-sust="3E720" data-sbjtno="21449" data-clssno="01"><div class="face mix">
+    <i class="ico subject">혼합형</i><h6 class="titLevel01">컴퓨터그래픽스</h6></div></button></li></ul>"""
+    assert parse_course_buttons(html) == [{"name": "컴퓨터그래픽스", "year": "2026", "shtm": "2", "campcd": "2",
+                                           "sust": "3E720", "sbjtno": "21449", "clssno": "01"}]

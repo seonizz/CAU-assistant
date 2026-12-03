@@ -89,16 +89,23 @@ def cmd_run(cfg, args):
     interactive = not args.no_interactive
 
     with CauSession(cfg, headless=not args.show_browser) as s:
+        logged_in = False
         try:
             s.ensure_eadvisor(interactive=interactive)
+            logged_in = True
             ead = collect_eadvisor(s)
-            notices = collect_notices(s, cfg.enotice_types, cfg.departments,
-                                      set(state.get("seen_notices", {})), cfg.notice_max_details)
         except LoginRequired as e:
             errors.append(("login", f"e-Advisor: {e}"))
         except Exception as e:  # noqa: BLE001
             log.exception("e-Advisor 수집 실패")
             errors.append(("error", f"e-Advisor 수집 실패: {e}"))
+        if logged_in:   # 과제 수집이 실패해도 공지는 따로 시도
+            try:
+                notices = collect_notices(s, cfg.enotice_types, cfg.departments,
+                                          set(state.get("seen_notices", {})), cfg.notice_max_details)
+            except Exception as e:  # noqa: BLE001
+                log.exception("공지 수집 실패")
+                errors.append(("error", f"공지 수집 실패: {e}"))
         if not args.skip_rainbow:
             try:
                 s.ensure_rainbow(interactive=interactive)

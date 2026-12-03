@@ -303,3 +303,17 @@ def parse_artech_list(data: dict) -> list[Notice]:
 def html_to_text(html: str, limit: int = 1200) -> str:
     text = BeautifulSoup(html or "", "html.parser").get_text(" ", strip=True)
     return re.sub(r"\s+", " ", text)[:limit]
+
+
+def parse_course_buttons(html: str) -> list[dict]:
+    """학습진행현황(currentstate/main.do) HTML의 과목 버튼(data-*)에서 출결 조회에 필요한 값을 읽는다."""
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for b in soup.select('button[onclick^="setSubjectInfo"]'):
+        h6 = b.find("h6")
+        out.append({
+            "name": h6.get_text(" ", strip=True) if h6 else "",
+            "year": b.get("data-year", ""), "shtm": b.get("data-shtm", ""), "campcd": b.get("data-campcd", ""),
+            "sust": b.get("data-sust", ""), "sbjtno": b.get("data-sbjtno", ""), "clssno": b.get("data-clssno", ""),
+        })
+    return [c for c in out if c["sbjtno"]]

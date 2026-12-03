@@ -37,10 +37,10 @@ def collect_eadvisor(s: CauSession) -> dict:
     academic = parse.parse_academic(acad)
     s.polite_pause()
 
-    # 4) 과목별 출결: 학습진행현황 화면의 과목 버튼에 붙은 data-* 값을 그대로 쓴다
-    s.goto(STATE_PAGE)
-    courses = s.evaluate("""() => [...document.querySelectorAll('button[onclick^="setSubjectInfo"]')]
-        .map(b => ({...b.dataset, name: (b.querySelector('h6')||{}).innerText || ''}))""")
+    # 4) 과목별 출결: 학습진행현황 HTML의 과목 버튼(data-*)을 읽는다(서버가 HTML로 바로 내려줌)
+    courses = parse.parse_course_buttons(s.get(STATE_PAGE).text())
+    if not courses:
+        log.warning("학습진행현황에서 과목 목록을 찾지 못해 출결 조회를 건너뜁니다.")
     attendance = []
     for c in courses:
         params = {"year": c.get("year"), "shtm": c.get("shtm"), "campCd": c.get("campcd"),
