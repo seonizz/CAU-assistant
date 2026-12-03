@@ -1,12 +1,13 @@
 """config.toml 읽기."""
 from __future__ import annotations
 
+import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "data"
+DATA = Path(os.environ.get("CAU_DATA_DIR", ROOT / "data"))
 
 
 @dataclass
@@ -35,7 +36,7 @@ class Config:
 
 
 def load(path: Path | None = None) -> Config:
-    path = path or ROOT / "config.toml"
+    path = path or Path(os.environ.get("CAU_CONFIG", ROOT / "config.toml"))
     if not path.exists():
         raise SystemExit(f"설정 파일이 없습니다: {path}\n config.example.toml을 config.toml로 복사한 뒤 수정하세요.")
     with open(path, "rb") as f:

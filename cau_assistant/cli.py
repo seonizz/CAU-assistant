@@ -7,6 +7,7 @@
   python -m cau_assistant run --force-digest   주기와 상관없이 정리 메일을 지금 보내기
   python -m cau_assistant test-ollama     Ollama 연결·모델 확인
   python -m cau_assistant test-mail       나에게 시험 메일 보내기
+  python -m cau_assistant check           설치·설정 상태 점검
 """
 from __future__ import annotations
 
@@ -70,6 +71,29 @@ def cmd_test_ollama(cfg, args):
     ai.judge_programs(llm, cfg.profile, cfg.campus, [p])
     print(f"성공: {cfg.ollama_model} → 관련도 {p.score}/10, 신청가능 {p.eligible}, 이유: {p.reason}")
     return 0
+
+
+def cmd_check(cfg, args):
+    """설치·설정 상태를 한 번에 점검한다."""
+    from .config import ROOT
+    rows = []
+
+    def row(ok, name, hint=""):
+        rows.append(ok)
+        print(f"  {'✅' if ok else '❌'} {name}" + (f"  →  {hint}" if hint and not ok else ""))
+
+    print("CAU 학사 비서 점검")
+    row("@" in cfg.email and "your.name" not in cfg.email, f"알림 받을 메일: {cfg.email}", "config.toml의 email을 본인 Gmail로")
+    llm = ai.Ollama(cfg.ollama_host, cfg.ollama_model)
+    row(llm.available(), f"Ollama 모델 {cfg.ollama_model}",
+        f"Ollama 앱 실행 후 `ollama pull {cfg.ollama_model}` (없어도 키워드 판단으로 동작)")
+    row(cfg.google_credentials.exists(), f"구글 OAuth 파일 {cfg.google_credentials.name}", "설치 안내 4단계")
+    from .google_api import TOKEN
+    row(TOKEN.exists(), "구글 로그인 토큰", "python -m cau_assistant google-auth")
+    from .browser import STATE_FILE
+    row(STATE_FILE.exists(), "학교 로그인 세션", "python -m cau_assistant login (또는 run 할 때 창에서 로그인)")
+    print(f"\n프로젝트 폴더: {ROOT}\n데이터 폴더: {DATA}")
+    return 0 if all(rows) else 1
 
 
 def cmd_test_mail(cfg, args):
@@ -200,6 +224,7 @@ def main(argv=None) -> int:
     sub.add_parser("login", help="e-Advisor·레인보우에 직접 로그인해 세션 저장")
     sub.add_parser("test-ollama", help="Ollama 연결 확인")
     sub.add_parser("test-mail", help="시험 메일 보내기")
+    sub.add_parser("check", help="설치·설정 상태 점검")
     r = sub.add_parser("run", help="수집 → AI → 캘린더·메일")
     r.add_argument("--dry-run", action="store_true", help="구글에 보내지 않고 결과만 확인(상태도 저장 안 함)")
     r.add_argument("--force-digest", action="store_true", help="주기와 상관없이 이번에 정리 메일 보내기")
@@ -214,5 +239,5 @@ def main(argv=None) -> int:
     _setup_logging(args.verbose)
     cfg = load()
     handler = {"google-auth": cmd_google_auth, "login": cmd_login, "run": cmd_run,
-               "test-ollama": cmd_test_ollama, "test-mail": cmd_test_mail}[args.cmd]
+               "test-ollama": cmd_test_ollama, "test-mail": cmd_test_mail, "check": cmd_check}[args.cmd]
     return handler(cfg, args) or 0

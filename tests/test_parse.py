@@ -23,11 +23,14 @@ SCHED = {"memPreschedList": [
      "sbjtNoNm": "게임엔진I", "sbjtNo": "54598"},
 ]}
 
+# 실제 응답: frDt/toDt는 밀리초 타임스탬프
 ACAD = {"memAcademicCalendar": [
     {"menuNm": "2026년 2학기 강의평가 실시", "frDt2": "12.01", "toDt2": "12.28", "year": "2026",
-     "frDt": "20261201", "toDt": "20261228"},
+     "frDt": 1796050800000, "toDt": 1798469999000},
     {"menuNm": "2027년 1학기 전공개방모집 희망전공 신청 ...", "frDt2": "12.01", "toDt2": "01.04", "year": "2026",
      "frDt": None, "toDt": None},
+    {"menuNm": "[2027-1]초청학생 지원", "frDt2": "10.19", "toDt2": "12.10", "year": "2027",
+     "frDt": 1792368000000, "toDt": 1796914740000},
 ]}
 
 ATT_HTML = """<div class="attitude"><div class="row row-sm">
@@ -61,10 +64,11 @@ def test_assignments():
     assert parse_assignments(SCHED)[1].key == a[1].key  # 키가 실행마다 같아야 함
 
 
-def test_academic_cross_year():
+def test_academic_dates():
     ev = parse_academic(ACAD, today=date(2026, 12, 3))
-    assert ev[0].start == date(2026, 12, 1) and ev[0].end == date(2026, 12, 28)
-    assert ev[1].start == date(2026, 12, 1) and ev[1].end == date(2027, 1, 4)
+    assert ev[0].start == date(2026, 12, 1) and ev[0].end == date(2026, 12, 28)   # 타임스탬프
+    assert ev[1].start == date(2026, 12, 1) and ev[1].end == date(2027, 1, 4)     # MM.DD, 해 넘김
+    assert ev[2].start == date(2026, 10, 19) and ev[2].end == date(2026, 12, 10)  # year 필드(2027)에 속지 않음
 
 
 def test_attendance_and_changes():
@@ -135,8 +139,8 @@ def _empty_state():
 
 def test_calendar_includes_every_dated_assignment():
     evs = events.build_events(parse_assignments(SCHED), parse_academic(ACAD, date(2026, 12, 3)))
-    # 날짜 있는 과제 3건(완료·미완료·두 달 전 것 모두) + 학사일정 2건, 날짜 없는 1건은 제외
-    assert sum(e.kind == "assignment" for e in evs) == 3 and sum(e.kind == "academic" for e in evs) == 2
+    # 날짜 있는 과제 3건(완료·미완료·두 달 전 것 모두) + 학사일정 3건, 날짜 없는 1건은 제외
+    assert sum(e.kind == "assignment" for e in evs) == 3 and sum(e.kind == "academic" for e in evs) == 3
     assert any(e.summary.startswith("✅") for e in evs) and any(e.summary.startswith("📌") for e in evs)
 
 

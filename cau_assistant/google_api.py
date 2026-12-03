@@ -57,8 +57,10 @@ def get_credentials(client_file: Path, interactive: bool = True) -> Credentials:
 
 # ------------------------------------------------------------------ 캘린더
 class Calendar:
-    def __init__(self, creds: Credentials, name: str, state: dict):
-        self.svc = build("calendar", "v3", credentials=creds, cache_discovery=False)
+    def __init__(self, creds: Credentials | None, name: str, state: dict, http=None):
+        # http는 테스트에서 가짜 응답을 넣을 때만 사용
+        self.svc = (build("calendar", "v3", http=http, cache_discovery=False) if http is not None
+                    else build("calendar", "v3", credentials=creds, cache_discovery=False))
         self.name = name
         self.state = state  # state["google"] 딕셔너리(캘린더 ID, 일정 지문)
 
@@ -121,8 +123,9 @@ class Calendar:
 
 
 # ------------------------------------------------------------------ Gmail
-def send_mail(creds: Credentials, to: str, subject: str, html: str) -> None:
-    svc = build("gmail", "v1", credentials=creds, cache_discovery=False)
+def send_mail(creds: Credentials | None, to: str, subject: str, html: str, http=None) -> None:
+    svc = (build("gmail", "v1", http=http, cache_discovery=False) if http is not None
+           else build("gmail", "v1", credentials=creds, cache_discovery=False))
     msg = MIMEText(html, "html", "utf-8")
     msg["To"] = to
     msg["Subject"] = str(Header(subject, "utf-8"))

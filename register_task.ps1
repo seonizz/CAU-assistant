@@ -1,9 +1,11 @@
 ﻿# Windows 작업 스케줄러에 'CAU 학사 비서'를 등록합니다 (매일 08:30, 20:30).
-# 사용법: cau 가상환경을 켠 PowerShell에서  ->  powershell -ExecutionPolicy Bypass -File .\register_task.ps1
+# 사용법: 이 폴더에서  ->  powershell -ExecutionPolicy Bypass -File .\register_task.ps1
 # 해제:  Unregister-ScheduledTask -TaskName "CAU 학사 비서" -Confirm:$false
 
 $ErrorActionPreference = "Stop"
-$py = (Get-Command python).Source
+# 지금 쓰는 python의 실제 실행 파일 경로 (Microsoft Store판·conda 모두)
+$py = (& python -c "import sys; print(sys.executable)").Trim()
+if (-not (Test-Path $py)) { $py = (Get-Command python).Source }
 $dir = $PSScriptRoot
 
 $action = New-ScheduledTaskAction -Execute $py -Argument "-m cau_assistant run" -WorkingDirectory $dir

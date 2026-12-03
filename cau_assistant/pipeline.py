@@ -93,28 +93,35 @@ def process(cfg, state: dict, ead: dict | None, programs: list[Program] | None, 
             pend["assignments"] += [f"{a.course} — {a.title}" for a in assignments if a.key not in known]
         state["known_assignments"] = sorted(known | {a.key for a in assignments})
 
-    # ---- 레인보우: 처음 보는 프로그램만 AI 판단
+    # ---- 레인보우: 처음 보는 프로그램 중 '지금 신청할 수 있는 것'만 AI 판단(마감된 것은 기록만)
     seen_p = state.setdefault("seen_programs", {})
     first_p = not seen_p
     new_p = [p for p in (programs or []) if p.id not in seen_p]
-    ai.judge_programs(llm, cfg.profile, cfg.campus, new_p)
+    open_p = [p for p in new_p if "신청가능" in p.status.replace(" ", "") and (p.apply_end is None or p.apply_end >= today)]
+    ai.judge_programs(llm, cfg.profile, cfg.campus, open_p)
+    open_ids = {p.id for p in open_p}
     for p in new_p:
+        if p.id not in open_ids:
+            p.judged_by, p.reason = "skipped", "신청 기간이 아니라 판단 생략"
         seen_p[p.id] = _program_record(p)
-        open_now = p.apply_end is None or p.apply_end >= today
-        # 첫 실행에는 '지금 신청할 수 있는 추천작'만 대기 목록에 (최근 30건 전부를 보내지 않도록)
-        if not first_p or (open_now and (p.score or 0) >= cfg.rainbow_threshold and p.eligible is not False):
+        if p.id not in open_ids:
+            continue
+        # 첫 실행에는 추천작만 대기 목록에 (최근 30건 전부를 메일에 넣지 않도록)
+        if not first_p or ((p.score or 0) >= cfg.rainbow_threshold and p.eligible is not False):
             pend["programs"].append(p.id)
 
-    # ---- 공지: 처음 보는 공지만 AI 판단
+    # ---- 공지: 처음 보는 공지 중 최근 것(기본 7일)만 AI 판단, 오래된 글은 기록만
     seen_n = state.setdefault("seen_notices", {})
-    first_n = not seen_n
     new_n = [n for n in (notices or []) if n.id not in seen_n]
-    ai.judge_notices(llm, cfg.profile, cfg.campus, new_n)
     recent_limit = today - timedelta(days=max(7, cfg.digest_interval_days))
+    recent_n = [n for n in new_n if n.date is None or n.date >= recent_limit]
+    ai.judge_notices(llm, cfg.profile, cfg.campus, recent_n)
+    recent_ids = {n.id for n in recent_n}
     for n in new_n:
+        if n.id not in recent_ids:
+            n.judged_by, n.reason = "skipped", "오래된 글이라 판단 생략"
         seen_n[n.id] = _notice_record(n)
-        # 첫 실행에는 최근 7일(또는 정리 주기 중 긴 쪽) 안에 올라온 공지만
-        if not first_n or (n.date and n.date >= recent_limit):
+        if n.id in recent_ids:
             pend["notices"].append(n.id)
 
     # ---- 캘린더: 과제·학사일정 전부
@@ -128,7 +135,7 @@ def process(cfg, state: dict, ead: dict | None, programs: list[Program] | None, 
         digest = build_digest(cfg, state, assignments, now, llm)
 
     return Result(events=cal_events, digest=digest, instant_attendance=instant,
-                  judged_programs=new_p, judged_notices=new_n)
+                  judged_programs=open_p, judged_notices=recent_n)
 
 
 def build_digest(cfg, state: dict, assignments: list[Assignment], now: datetime, llm) -> Digest:

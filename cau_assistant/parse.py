@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
@@ -15,7 +16,9 @@ from bs4 import BeautifulSoup
 from .models import AcademicEvent, Assignment, Attendance, Notice, Program
 
 KST = timezone(timedelta(hours=9))
-RAINBOW_BASE = "https://rainbow.cau.ac.kr"
+# 접속 주소. 평소에는 실제 학교 주소, 통합 테스트 때만 환경 변수로 가짜 서버 주소를 넣는다.
+EADV_BASE = os.environ.get("CAU_EADV_BASE", "https://eadvisor.cau.ac.kr")
+RAINBOW_BASE = os.environ.get("CAU_RAINBOW_BASE", "https://rainbow.cau.ac.kr")
 
 
 def stable_key(*parts: str) -> str:
@@ -63,9 +66,14 @@ def parse_assignments(data: dict) -> list[Assignment]:
 
 
 # ---------------------------------------------------------------- e-Advisor 학사일정
-def _parse_full_date(v: Optional[str]) -> Optional[date]:
-    if not v:
+def _parse_full_date(v) -> Optional[date]:
+    """학사일정 날짜. 실제 응답은 밀리초 타임스탬프(예: 1796050800000 = 2026-12-01 00:00 KST)이고,
+    혹시 'YYYYMMDD'·'YYYY-MM-DD' 문자열로 와도 읽는다."""
+    if v is None or v == "":
         return None
+    if isinstance(v, (int, float)) or (isinstance(v, str) and v.strip().isdigit() and len(v.strip()) >= 11):
+        ms = float(v)
+        return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).astimezone(KST).date()
     digits = re.sub(r"\D", "", str(v))
     if len(digits) >= 8:
         try:
@@ -207,8 +215,8 @@ def parse_rainbow_detail(html: str, limit: int = 1500) -> str:
 
 
 # ---------------------------------------------------------------- 공지사항
-CSE_BASE = "https://cse.cau.ac.kr/sub05/sub0501.php"
-ARTECH_BASE = "https://artech.cau.ac.kr"
+CSE_BASE = os.environ.get("CAU_CSE_BASE", "https://cse.cau.ac.kr") + "/sub05/sub0501.php"
+ARTECH_BASE = os.environ.get("CAU_ARTECH_BASE", "https://artech.cau.ac.kr")
 _DOT_DATE = re.compile(r"(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})")
 
 
@@ -240,7 +248,7 @@ def parse_enotice_list(html: str, source: str) -> list[Notice]:
             continue
         dt_el = li.select_one(".date")
         d = _dot_date(dt_el.get_text(strip=True) if dt_el else "")
-        url = href if href.startswith("http") else "https://eadvisor.cau.ac.kr/enotice/notice/noticeMain.do"
+        url = href if href.startswith("http") else f"{EADV_BASE}/enotice/notice/noticeMain.do"
         key = href if href.startswith("http") else f"{title}|{d}"
         out.append(Notice(id=stable_key("enotice", source, key), source=source, title=title, url=url, date=d))
     return out

@@ -6,19 +6,19 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 
 from playwright.sync_api import TimeoutError as PWTimeout
 from playwright.sync_api import sync_playwright
 
 from .config import DATA, Config
-from .parse import is_rainbow_auth_error
+from .parse import EADV_BASE, RAINBOW_BASE, is_rainbow_auth_error
 
 log = logging.getLogger(__name__)
 
-EADV = "https://eadvisor.cau.ac.kr"
-RAINBOW_LIST = ("https://rainbow.cau.ac.kr/site/reservation/lecture/lectureList"
-                "?menuid=001002002&submode=lecture&reservegroupid=1")
+EADV = EADV_BASE
+RAINBOW_LIST = f"{RAINBOW_BASE}/site/reservation/lecture/lectureList?menuid=001002002&submode=lecture&reservegroupid=1"
 STATE_FILE = DATA / "auth_state.json"
 
 
@@ -98,7 +98,7 @@ class CauSession:
     def _wait_user_login(self, check, what: str, start_url: str, interactive: bool):
         if not interactive:
             raise LoginRequired(f"{what} 세션이 만료되었습니다.")
-        if self.headless:
+        if self.headless and not os.environ.get("CAU_FORCE_HEADLESS"):
             self._reopen_headed()
         self.page.goto(start_url)
         try:
@@ -133,7 +133,7 @@ class CauSession:
             return
         # e-Advisor에 로그인돼 있으면 e-Advisor의 레인보우 바로가기 주소로 자동 연결(통합 로그인)되는지 먼저 시도
         try:
-            self.page.goto("https://rainbow.cau.ac.kr/index.jsp?prevurl=https://rainbow.cau.ac.kr",
+            self.page.goto(f"{RAINBOW_BASE}/index.jsp?prevurl={RAINBOW_BASE}",
                            wait_until="domcontentloaded")
             if self.rainbow_logged_in():
                 self.save_state()
