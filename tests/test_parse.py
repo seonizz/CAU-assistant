@@ -1,11 +1,11 @@
 """실제 e-Advisor·레인보우 응답 구조를 본뜬 샘플(학번 등은 가림)로 파서와 핵심 로직을 검증한다."""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 from cau_assistant import events, ics, notify, pipeline
-from cau_assistant.models import Program
-from cau_assistant.parse import (KST, attendance_changes, parse_academic, parse_assignments,
-                                 parse_attendance, parse_rainbow_detail, parse_rainbow_list,
+from cau_assistant.parse import (KST, attendance_changes, parse_academic, parse_artech_list,
+                                 parse_assignments, parse_attendance, parse_cse_detail, parse_cse_list,
+                                 parse_enotice_list, parse_rainbow_detail, parse_rainbow_list,
                                  parse_utc_stamp)
 
 SCHED = {"memPreschedList": [
@@ -91,55 +91,100 @@ def test_event_ids_valid_for_google():
     assert 5 <= len(eid) <= 1024 and all(c in "0123456789abcdefghijklmnopqrstuv" for c in eid)
 
 
+ENOTICE_HTML = """<li class="row"><a class="col" href="https://www.cau.ac.kr/cms/FR_CON/BoardView.do?SITE_NO=2&amp;BBS_SEQ=30391&amp;BOARD_SEQ=4&amp;MENU_ID=100">[모집] 2026년 CAU ICAN-LABs 예비창업탐색팀 모집 안내(~12/9(수))</a><span class="date col">2026.12.03</span></li>
+<li class="row"><a class="col" href="javascript:common.doBoardPop('10000460');">2026학년도 생성형 AI X CAU e-Advisor 활용 사례 공모전</a><span class="date col">2026.11.12</span></li>"""
+
+CSE_HTML = """<table><tbody>
+<tr><td><span class="tag blue">공지</span></td><td class="pc-only"></td><td class="aleft"><a href="?nmode=view&amp;code=oktomato_bbs05&amp;uid=3505&amp;offset=1"> [산업체 핸즈온 프로젝트 특강 신청] 실리콘밸리 AI 트렌드.. </a></td><td class="pc-only">학부사무실</td><td class="pc-only">2026.11.30</td><td class="pc-only">2,536</td></tr>
+<tr><td>3496</td><td class="pc-only"></td><td class="aleft"><a href="?nmode=view&amp;code=oktomato_bbs05&amp;uid=3496&amp;offset=2">[대학혁신지원사업] 2026학년도 \\'디지털 배지 체험 이벤트\\'</a></td><td class="pc-only">학부사무실</td><td class="pc-only">2026.11.20</td><td class="pc-only">300</td></tr>
+</tbody></table>"""
+
+CSE_DETAIL = """<div class="board"><style>.PageList A {padding:3px}</style> 공지사항&뉴스 HOME > 열린광장 [산업체 핸즈온] 2026-11-30 | 학부사무실 | 조회수: 2,536 신청 구글폼 응답 : 12월 7일 마감 (선착순 45명)</div>"""
+
+ARTECH_JSON = {"data": {"newsList": [
+    {"createdAt": "2026-11-24T00:51:48.516Z", "id": 827, "isNotice": False, "title": "2026년 UP Pre TeX-Corps 예비창업탐색팀 모집 안내(~11/26)", "type": "GUIDE"},
+    {"createdAt": "2026-12-02T16:30:00.000Z", "id": 842, "isNotice": True, "title": "2027학년도 1학기 재입학 안내", "type": "GUIDE"}]}}
+
+
+def test_notice_parsers():
+    en = parse_enotice_list(ENOTICE_HTML, "학교 홈페이지")
+    assert [n.date for n in en] == [date(2026, 12, 3), date(2026, 11, 12)]
+    assert en[0].url.startswith("https://www.cau.ac.kr/") and en[1].url.startswith("https://eadvisor.cau.ac.kr/")
+    assert en[0].id == parse_enotice_list(ENOTICE_HTML, "학교 홈페이지")[0].id
+    cse = parse_cse_list(CSE_HTML)
+    assert [n.id for n in cse] == ["cse-3505", "cse-3496"] and cse[0].pinned and not cse[1].pinned
+    assert cse[0].date == date(2026, 11, 30) and cse[0].url.startswith("https://cse.cau.ac.kr/sub05/sub0501.php?nmode=view")
+    assert "'디지털 배지 체험 이벤트'" in cse[1].title
+    det = parse_cse_detail(CSE_DETAIL)
+    assert det.startswith("신청 구글폼") and "PageList" not in det
+    art = parse_artech_list(ARTECH_JSON)
+    assert art[1].date == date(2026, 12, 3)   # UTC 16:30 → KST 다음날 01:30
+    assert art[1].pinned and art[0].url == "https://artech.cau.ac.kr/news/827"
+
+
 def _cfg(**kw):
-    base = dict(profile="임베디드", campus="다빈치", rainbow_threshold=7, due_soon_hours=48, digest_hour=8)
+    base = dict(profile="임베디드", campus="다빈치", rainbow_threshold=7, notice_threshold=7, due_soon_hours=72,
+                digest_hour=8, digest_interval_days=3, instant_attendance_alert=True)
     base.update(kw)
     return SimpleNamespace(**base)
 
 
-def test_pipeline_first_and_second_run(tmp_path):
-    now = datetime(2026, 12, 5, 9, 0, tzinfo=KST)   # 12/6 23:59 마감까지 38시간
-    ead = {"assignments": parse_assignments(SCHED), "academic": parse_academic(ACAD, now.date()),
-           "attendance": [parse_attendance(ATT_HTML, "컴퓨터그래픽스", "21449")]}
+def _empty_state():
+    return {"seen_programs": {}, "seen_notices": {}, "known_assignments": [], "attendance": {}, "last_digest_at": ""}
+
+
+def test_calendar_includes_every_dated_assignment():
+    evs = events.build_events(parse_assignments(SCHED), parse_academic(ACAD, date(2026, 12, 3)))
+    # 날짜 있는 과제 3건(완료·미완료·두 달 전 것 모두) + 학사일정 2건, 날짜 없는 1건은 제외
+    assert sum(e.kind == "assignment" for e in evs) == 3 and sum(e.kind == "academic" for e in evs) == 2
+    assert any(e.summary.startswith("✅") for e in evs) and any(e.summary.startswith("📌") for e in evs)
+
+
+def test_first_run_sends_digest_and_limits_backlog():
+    now = datetime(2026, 12, 4, 9, 0, tzinfo=KST)   # 12/6 23:59 마감까지 63시간
+    ead = {"assignments": parse_assignments(SCHED), "academic": [], "attendance": [parse_attendance(ATT_HTML, "컴퓨터그래픽스", "21449")]}
     progs = parse_rainbow_list(LIST_HTML)
-    state = {"seen_programs": {}, "known_assignments": [], "attendance": {}, "last_digest_date": ""}
-
-    res = pipeline.process(_cfg(), state, ead, progs, None, now)   # llm=None → 키워드 판단
-    assert res.att_changes == [] and res.new_assignments == []       # 첫 실행은 비교 대상 없음
-    assert [a.title for a in res.due_soon] == ["Lab Results Submission (Last Week + This Week)"]
-    assert res.send_mail and "오늘의 브리핑" in res.mail_reason
-    # 키워드 '아카데미'(1)+'직무'(1)+... → 디지털 직무아카데미는 임계 미만이어야 추천 안 됨
-    assert all(p.score is not None for p in progs)
-    pipeline.mark_mailed(state, res, now)
-
-    # 두 번째 실행: 지각 1회 증가, 새 과제 1건
-    ead2 = dict(ead)
-    ead2["attendance"] = [parse_attendance(ATT_HTML.replace("<li>지각<strong>1</strong>", "<li>지각<strong>2</strong>"),
-                                           "컴퓨터그래픽스", "21449")]
-    extra = {"memPreschedList": SCHED["memPreschedList"] + [
-        {"schedTodo": "Final Report", "doneYn": "N", "schedDetailTypeNm": "과제",
-         "schedFrDate2": "2026-12-03T0000Z", "schedToDate2": "2026-12-10T1459Z",
-         "sbjtNoNm": "컴퓨터그래픽스", "sbjtNo": "21449"}]}
-    ead2["assignments"] = parse_assignments(extra)
-    res2 = pipeline.process(_cfg(), state, ead2, progs, None, now.replace(hour=21))
-    assert res2.att_changes == ["컴퓨터그래픽스 — 전자출결 지각 1회 → 2회"]
-    assert [a.title for a in res2.new_assignments] == ["Final Report"]
-    assert res2.send_mail and "오늘의 브리핑" not in res2.mail_reason
+    progs[0].title = "[SW중심대학] 임베디드 리눅스 시스템 해커톤"
+    notices = parse_enotice_list(ENOTICE_HTML, "학교 홈페이지") + parse_cse_list(CSE_HTML)
+    state = _empty_state()
+    res = pipeline.process(_cfg(), state, ead, progs, notices, None, now)
+    d = res.digest
+    assert d is not None                                       # 첫 실행은 바로 정리 메일
+    assert [p["title"] for p in d.recommended] == ["[SW중심대학] 임베디드 리눅스 시스템 해커톤"]
+    # 첫 실행에는 최근 7일(11/27 이후) 공지만: 12/3·11/30 → 2건, 11/20·11/12는 제외
+    titles = [n["title"] for n in d.important_notices] + [n["title"] for v in d.other_notices.values() for n in v]
+    assert len(titles) + d.skipped_notices == 2
+    assert [a.title for a in d.due_soon] == ["Lab Results Submission (Last Week + This Week)"]
+    assert [a.title for a in d.no_due] == []                   # 날짜 없는 항목은 완료 상태
+    assert res.instant_attendance == [] and d.attendance_changes == []
+    html = notify.digest_html(now, d, {"created": 4})
+    assert "임베디드 리눅스" in html and "새 일정 4건" in html
+    pipeline.mark_digest_sent(state, now)
+    assert state["pending"]["notices"] == [] and state["last_digest_at"] == now.isoformat()
 
 
-def test_recommendation_and_outputs(tmp_path):
-    now = datetime(2026, 12, 3, 9, 0, tzinfo=KST)
-    p = parse_rainbow_list(LIST_HTML)[0]
-    p.title = "[SW중심대학] 임베디드 리눅스 시스템 해커톤"
-    state = {"seen_programs": {}, "known_assignments": [], "attendance": {}, "last_digest_date": ""}
-    res = pipeline.process(_cfg(), state, None, [p], None, now)
-    assert res.recommended_new and res.recommended_new[0].id == "8754"
-    evs = events.build_events(parse_assignments(SCHED), [], res.recommended_all, now.date())
-    kinds = {e.kind for e in evs}
-    assert kinds == {"assignment", "program"}
-    path = ics.write_ics(evs, tmp_path / "t.ics", "테스트")
-    txt = path.read_bytes().decode("utf-8")
-    assert txt.count("BEGIN:VEVENT") == len(evs) and "DTSTART;VALUE=DATE:20270115" in txt
-    assert all(len(l.encode("utf-8")) <= 75 for l in txt.split("\r\n"))
-    html = notify.build_html(now, "브리핑", res.due_soon, res.week, [], res.recommended_new, [], {"created": 3})
-    assert "임베디드 리눅스" in html and "새 일정 3건" in html
+def test_digest_every_three_days_and_accumulates():
+    t0 = datetime(2026, 12, 3, 17, 0, tzinfo=KST)
+    state = _empty_state()
+    ead = {"assignments": parse_assignments(SCHED), "academic": [], "attendance": [parse_attendance(ATT_HTML, "컴퓨터그래픽스", "21449")]}
+    notices = parse_cse_list(CSE_HTML)
+    pipeline.process(_cfg(), state, ead, [], notices, None, t0)
+    pipeline.mark_digest_sent(state, t0)
+
+    # 하루 뒤: 새 공지 1건 + 지각 증가 → 메일은 아직, 출결은 즉시 알림, 공지는 대기 목록에 쌓임
+    t1 = t0 + timedelta(days=1)
+    ead1 = dict(ead, attendance=[parse_attendance(ATT_HTML.replace("<li>지각<strong>1</strong>", "<li>지각<strong>2</strong>"),
+                                                  "컴퓨터그래픽스", "21449")])
+    new_cse = parse_cse_list(CSE_HTML.replace("uid=3505", "uid=3510").replace("핸즈온", "복수전공 신청"))
+    r1 = pipeline.process(_cfg(), state, ead1, [], notices + new_cse[:1], None, t1)
+    assert r1.digest is None
+    assert r1.instant_attendance == ["컴퓨터그래픽스 — 전자출결 지각 1회 → 2회"]
+    assert state["pending"]["notices"] == ["cse-3510"]
+
+    # 3일 뒤 아침 8시 이전: 아직 / 8시 이후: 발송, 대기 목록이 모두 들어감
+    assert pipeline.process(_cfg(), state, ead1, [], [], None, t0 + timedelta(days=3, hours=-10)).digest is None
+    r3 = pipeline.process(_cfg(), state, ead1, [], [], None, (t0 + timedelta(days=3)).replace(hour=8, minute=30))
+    assert r3.digest is not None
+    all_titles = [n["title"] for n in r3.digest.important_notices] + [n["title"] for v in r3.digest.other_notices.values() for n in v]
+    assert any("복수전공 신청" in t for t in all_titles)
+    assert r3.digest.attendance_changes[0].endswith("지각 1회 → 2회")

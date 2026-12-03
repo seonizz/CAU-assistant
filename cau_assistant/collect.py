@@ -5,7 +5,7 @@ import logging
 
 from . import parse
 from .browser import EADV, RAINBOW_LIST, CauSession
-from .models import Program
+from .models import Notice, Program
 
 log = logging.getLogger(__name__)
 
@@ -76,3 +76,69 @@ def collect_rainbow(s: CauSession, pages: int, seen_ids: set, max_details: int) 
         s.polite_pause()
     log.info("레인보우: 목록 %d건, 새 프로그램 %d건", len(programs), len(new))
     return programs
+
+
+# ---------------------------------------------------------------- 공지사항
+ENOTICE_TYPES = {"01": "e-Advisor", "02": "학교 홈페이지", "03": "포탈", "04": "학술정보원(안성)",
+                 "05": "학술정보원(서울)", "07": "e-Class 과목공지", "10": "레인보우 공지", "11": "중앙인"}
+ENOTICE_PAGE = f"{EADV}/enotice/notice/noticeMain.do"
+ARTECH_QUERY = ("query newsListQuery($skip: Int, $take: Int, $queryNotice: Boolean) "
+                "{ newsList(skip: $skip, take: $take, queryNotice: $queryNotice) { id createdAt isNotice type title } }")
+ARTECH_DETAIL = "query news($id: Int) { news(id: $id) { id content } }"
+
+
+def collect_notices(s: CauSession, enotice_types: list[str], departments: list[str],
+                    seen_ids: set, max_details: int) -> list[Notice]:
+    """e-Advisor eNotice(로그인 세션 필요) + 학과 공지(공개). 처음 보는 학과 공지만 본문을 읽는다."""
+    notices: list[Notice] = []
+    for code in enotice_types:
+        name = ENOTICE_TYPES.get(code, f"eNotice {code}")
+        try:
+            html = s.post_form(f"{EADV}/enotice/notice/ajax/getNoticePageList.do",
+                               {"alarmSubType": code, "displayRow": 20, "displayMain": "N"},
+                               referer=ENOTICE_PAGE).text()
+            notices += parse.parse_enotice_list(html, name)
+        except Exception as e:  # noqa: BLE001
+            log.warning("eNotice(%s) 조회 실패: %s", name, e)
+        s.polite_pause(0.3)
+
+    detail_budget = max_details
+    if "소프트웨어학부" in departments:
+        try:
+            # 첫 쪽은 대부분 '공지' 고정글이라 일반 글을 놓치지 않도록 2쪽까지 읽는다
+            rows = parse.parse_cse_list(s.get(parse.CSE_BASE).text())
+            rows += parse.parse_cse_list(s.get(f"{parse.CSE_BASE}?offset=2").text())
+            rows = list({n.id: n for n in rows}.values())
+            for n in rows:
+                if n.id not in seen_ids and detail_budget > 0:
+                    n.detail = parse.parse_cse_detail(s.get(n.url).text())
+                    detail_budget -= 1
+                    s.polite_pause(0.3)
+            notices += rows
+        except Exception as e:  # noqa: BLE001
+            log.warning("소프트웨어학부 공지 조회 실패: %s", e)
+
+    if "예술공학부" in departments:
+        try:
+            rows = []
+            for pinned in (True, False):
+                data = s.post_json(f"{parse.ARTECH_BASE}/api/graphql",
+                                   {"query": ARTECH_QUERY, "variables": {"skip": 0, "take": 10, "queryNotice": pinned}})
+                rows += parse.parse_artech_list(data)
+            uniq = {n.id: n for n in rows}
+            for n in uniq.values():
+                if n.id not in seen_ids and detail_budget > 0:
+                    nid = int(n.id.split("-")[1])
+                    d = s.post_json(f"{parse.ARTECH_BASE}/api/graphql",
+                                    {"query": ARTECH_DETAIL, "variables": {"id": nid}})
+                    n.detail = parse.html_to_text(((d.get("data") or {}).get("news") or {}).get("content", ""))
+                    detail_budget -= 1
+                    s.polite_pause(0.3)
+            notices += list(uniq.values())
+        except Exception as e:  # noqa: BLE001
+            log.warning("예술공학부 공지 조회 실패: %s", e)
+
+    # 같은 글이 여러 출처에 걸려 있으면 하나만
+    out = {n.id: n for n in notices}
+    log.info("공지: %d건 (새 글 %d건)", len(out), sum(1 for i in out if i not in seen_ids))
+    return list(out.values())

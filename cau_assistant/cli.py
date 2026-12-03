@@ -2,8 +2,9 @@
 
   python -m cau_assistant google-auth     구글 로그인(캘린더·Gmail 권한) 한 번
   python -m cau_assistant login           e-Advisor·레인보우에 직접 로그인해 세션 저장
-  python -m cau_assistant run             수집 → AI 판단 → 캘린더 등록 → Gmail 알림
+  python -m cau_assistant run             과제·학사일정 → 캘린더, 레인보우·공지 → 3일마다 정리 메일
   python -m cau_assistant run --dry-run   구글에 아무것도 보내지 않고 결과만 확인
+  python -m cau_assistant run --force-digest   주기와 상관없이 정리 메일을 지금 보내기
   python -m cau_assistant test-ollama     Ollama 연결·모델 확인
   python -m cau_assistant test-mail       나에게 시험 메일 보내기
 """
@@ -80,16 +81,19 @@ def cmd_test_mail(cfg, args):
 
 def cmd_run(cfg, args):
     from .browser import CauSession, LoginRequired
-    from .collect import collect_eadvisor, collect_rainbow
+    from .collect import collect_eadvisor, collect_notices, collect_rainbow
 
     now = datetime.now(KST)
     state = st.load()
-    ead, programs, errors = None, None, []
+    ead, programs, notices, errors = None, None, None, []
+    interactive = not args.no_interactive
 
     with CauSession(cfg, headless=not args.show_browser) as s:
         try:
-            s.ensure_eadvisor(interactive=not args.no_interactive)
+            s.ensure_eadvisor(interactive=interactive)
             ead = collect_eadvisor(s)
+            notices = collect_notices(s, cfg.enotice_types, cfg.departments,
+                                      set(state.get("seen_notices", {})), cfg.notice_max_details)
         except LoginRequired as e:
             errors.append(("login", f"e-Advisor: {e}"))
         except Exception as e:  # noqa: BLE001
@@ -97,8 +101,8 @@ def cmd_run(cfg, args):
             errors.append(("error", f"e-Advisor 수집 실패: {e}"))
         if not args.skip_rainbow:
             try:
-                s.ensure_rainbow(interactive=not args.no_interactive)
-                programs = collect_rainbow(s, cfg.rainbow_pages, set(state["seen_programs"]),
+                s.ensure_rainbow(interactive=interactive)
+                programs = collect_rainbow(s, cfg.rainbow_pages, set(state.get("seen_programs", {})),
                                            cfg.rainbow_max_details)
             except LoginRequired as e:
                 errors.append(("login", f"레인보우: {e}"))
@@ -107,7 +111,7 @@ def cmd_run(cfg, args):
                 errors.append(("error", f"레인보우 수집 실패: {e}"))
 
     llm = _llm(cfg)
-    res = pipeline.process(cfg, state, ead, programs, llm, now)
+    res = pipeline.process(cfg, state, ead, programs, notices, llm, now, force_digest=args.force_digest)
 
     # ---- 결과 기록(공모전 증빙·디버깅용)
     snapshot = {
@@ -116,11 +120,14 @@ def cmd_run(cfg, args):
         "assignments": [a.to_dict() for a in (ead or {}).get("assignments", [])],
         "academic": [e.to_dict() for e in (ead or {}).get("academic", [])],
         "attendance": [a.to_dict() for a in (ead or {}).get("attendance", [])],
-        "programs_judged_this_run": [p.to_dict() for p in res.judged],
-        "recommended": [p.to_dict() for p in res.recommended_all],
-        "attendance_changes": res.att_changes,
+        "programs_judged_this_run": [p.to_dict() for p in res.judged_programs],
+        "notices_judged_this_run": [n.to_dict() for n in res.judged_notices],
         "calendar_events": len(res.events),
-        "mail": {"send": res.send_mail, "reason": res.mail_reason, "briefing": res.briefing},
+        "pending_for_digest": {k: len(v) for k, v in state.get("pending", {}).items()},
+        "digest": None if not res.digest else {
+            "briefing": res.digest.briefing,
+            "recommended": [p["title"] for p in res.digest.recommended],
+            "important_notices": [n["title"] for n in res.digest.important_notices]},
     }
     (DATA / "last_run.json").write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
     if cfg.write_ics:
@@ -128,44 +135,47 @@ def cmd_run(cfg, args):
         write_ics(res.events, DATA / "cau_calendar.ics", cfg.calendar_name)
 
     print(f"\n과제 {len(snapshot['assignments'])}건 · 학사일정 {len(snapshot['academic'])}건 · "
-          f"출결 {len(snapshot['attendance'])}과목 · 추천 비교과 {len(res.recommended_all)}건 "
-          f"(새 추천 {len(res.recommended_new)}건) · 캘린더 일정 {len(res.events)}건")
-    for p in res.recommended_new:
-        print(f"  🌈 {p.score}/10 {p.title} — {p.reason}")
-    for a in res.due_soon:
-        print(f"  ⏰ {a.course} / {a.title} / {a.due:%m-%d %H:%M}")
-    for m in res.att_changes:
+          f"출결 {len(snapshot['attendance'])}과목 → 캘린더 일정 {len(res.events)}건")
+    print(f"새로 판단한 비교과 {len(res.judged_programs)}건 · 공지 {len(res.judged_notices)}건 · "
+          f"정리 메일 대기 {snapshot['pending_for_digest']}")
+    if res.digest:
+        print(f"정리 메일: 이번 실행에 보냄 (꼭 볼 공지 {len(res.digest.important_notices)}, "
+              f"추천 비교과 {len(res.digest.recommended)}, 곧 마감 {len(res.digest.due_soon)})")
+    else:
+        print("정리 메일: 아직 주기가 안 됨")
+    for m in res.instant_attendance:
         print(f"  🚨 {m}")
 
     if args.dry_run:
-        print(f"\n[dry-run] 구글 캘린더·Gmail에는 보내지 않았습니다. 메일 발송 조건: "
-              f"{res.mail_reason or '없음'}\n결과: data/last_run.json, data/cau_calendar.ics")
-        if res.briefing:
-            print("\n[AI 브리핑]\n" + res.briefing)
-        st.save(state)
-        return 0
+        print("\n[dry-run] 구글 캘린더·Gmail에는 보내지 않았습니다. 결과: data/last_run.json, data/cau_calendar.ics")
+        if res.digest:
+            preview = DATA / "digest_preview.html"
+            preview.write_text(notify.digest_html(now, res.digest, None), encoding="utf-8")
+            print(f"정리 메일 미리보기: {preview}")
+        return 0   # dry-run은 상태를 저장하지 않음(같은 내용으로 다시 실행해 볼 수 있게)
 
     # ---- 구글 캘린더 + Gmail
     from .google_api import Calendar, get_credentials, send_mail
-    creds = get_credentials(cfg.google_credentials, interactive=not args.no_interactive)
+    creds = get_credentials(cfg.google_credentials, interactive=interactive)
     cal_stats = {}
     if not args.no_calendar and res.events:
         cal_stats = Calendar(creds, cfg.calendar_name, state.setdefault("google", {})).sync(res.events)
         log.info("캘린더 반영: %s", cal_stats)
 
-    login_errors = [m for kind, m in errors if kind == "login"]
-    if login_errors and state.get("last_login_alert") != now.date().isoformat() and not args.no_mail:
-        send_mail(creds, cfg.email, "[CAU 학사 비서] 학교 시스템 로그인이 필요합니다",
-                  notify.login_needed_html(" / ".join(login_errors)))
-        state["last_login_alert"] = now.date().isoformat()
-
-    if res.send_mail and not args.no_mail and cfg.email:
-        subject = notify.build_subject(now, res.due_soon, res.recommended_new, res.att_changes)
-        html = notify.build_html(now, res.briefing, res.due_soon, res.week, res.att_changes,
-                                 res.recommended_new, res.new_assignments, cal_stats)
-        send_mail(creds, cfg.email, subject, html)
-        pipeline.mark_mailed(state, res, now)
-        log.info("메일 발송: %s (%s)", subject, res.mail_reason)
+    if not args.no_mail and cfg.email:
+        login_errors = [m for kind, m in errors if kind == "login"]
+        if login_errors and state.get("last_login_alert") != now.date().isoformat():
+            send_mail(creds, cfg.email, "[CAU 학사 비서] 학교 시스템 로그인이 필요합니다",
+                      notify.login_needed_html(" / ".join(login_errors)))
+            state["last_login_alert"] = now.date().isoformat()
+        if res.instant_attendance:
+            send_mail(creds, cfg.email, f"[CAU 학사 비서] 출결 변동 {len(res.instant_attendance)}건",
+                      notify.attendance_html(res.instant_attendance))
+        if res.digest:
+            send_mail(creds, cfg.email, notify.digest_subject(now, res.digest),
+                      notify.digest_html(now, res.digest, cal_stats))
+            pipeline.mark_digest_sent(state, now)
+            log.info("정리 메일 발송")
 
     st.save(state)
     return 1 if errors and ead is None and programs is None else 0
@@ -180,7 +190,8 @@ def main(argv=None) -> int:
     sub.add_parser("test-ollama", help="Ollama 연결 확인")
     sub.add_parser("test-mail", help="시험 메일 보내기")
     r = sub.add_parser("run", help="수집 → AI → 캘린더·메일")
-    r.add_argument("--dry-run", action="store_true", help="구글에 보내지 않고 결과만 확인")
+    r.add_argument("--dry-run", action="store_true", help="구글에 보내지 않고 결과만 확인(상태도 저장 안 함)")
+    r.add_argument("--force-digest", action="store_true", help="주기와 상관없이 이번에 정리 메일 보내기")
     r.add_argument("--no-mail", action="store_true")
     r.add_argument("--no-calendar", action="store_true")
     r.add_argument("--skip-rainbow", action="store_true")

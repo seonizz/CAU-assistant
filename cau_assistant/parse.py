@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
-from .models import AcademicEvent, Assignment, Attendance, Program
+from .models import AcademicEvent, Assignment, Attendance, Notice, Program
 
 KST = timezone(timedelta(hours=9))
 RAINBOW_BASE = "https://rainbow.cau.ac.kr"
@@ -204,3 +204,102 @@ def parse_rainbow_detail(html: str, limit: int = 1500) -> str:
         if i > 0:
             end = min(end, i)
     return text[start:end][:limit].strip()
+
+
+# ---------------------------------------------------------------- 공지사항
+CSE_BASE = "https://cse.cau.ac.kr/sub05/sub0501.php"
+ARTECH_BASE = "https://artech.cau.ac.kr"
+_DOT_DATE = re.compile(r"(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})")
+
+
+def _dot_date(text: str) -> Optional[date]:
+    m = _DOT_DATE.search(text or "")
+    if not m:
+        return None
+    try:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def _clean_title(t: str) -> str:
+    return re.sub(r"\s+", " ", (t or "").replace("\\'", "'").replace('\\"', '"')).strip()
+
+
+def parse_enotice_list(html: str, source: str) -> list[Notice]:
+    """e-Advisor eNotice getNoticePageList.do 응답(HTML <li>)."""
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for li in soup.select("li"):
+        a = li.find("a")
+        if not a:
+            continue
+        title = _clean_title(a.get_text(" ", strip=True))
+        href = a.get("href", "")
+        if not title:
+            continue
+        dt_el = li.select_one(".date")
+        d = _dot_date(dt_el.get_text(strip=True) if dt_el else "")
+        url = href if href.startswith("http") else "https://eadvisor.cau.ac.kr/enotice/notice/noticeMain.do"
+        key = href if href.startswith("http") else f"{title}|{d}"
+        out.append(Notice(id=stable_key("enotice", source, key), source=source, title=title, url=url, date=d))
+    return out
+
+
+def parse_cse_list(html: str) -> list[Notice]:
+    """소프트웨어학부 공지사항&뉴스 목록."""
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for tr in soup.select("table tbody tr"):
+        a = tr.select_one("td.aleft a") or tr.select_one('a[href*="uid="]')
+        if not a:
+            continue
+        href = a.get("href", "")
+        m = re.search(r"uid=(\d+)", href)
+        if not m:
+            continue
+        tds = tr.find_all("td")
+        d = None
+        for td in tds:
+            d = d or _dot_date(td.get_text(strip=True))
+        pinned = bool(tr.select_one(".tag")) and "공지" in tr.select_one(".tag").get_text()
+        out.append(Notice(id=f"cse-{m.group(1)}", source="소프트웨어학부",
+                          title=_clean_title(a.get_text(" ", strip=True)),
+                          url=urljoin(CSE_BASE, href), date=d, pinned=pinned))
+    return out
+
+
+def parse_cse_detail(html: str, limit: int = 1200) -> str:
+    soup = BeautifulSoup(html, "html.parser")
+    for s in soup(["script", "style"]):
+        s.decompose()
+    root = soup.select_one(".board") or soup.body or soup
+    text = re.sub(r"\s+", " ", root.get_text(" ", strip=True))
+    i = text.find("조회수")
+    if i >= 0:
+        text = re.sub(r"^조회수:\s*[\d,]+\s*", "", text[i:])
+    return text[:limit].strip()
+
+
+def parse_artech_list(data: dict) -> list[Notice]:
+    """예술공학부(artech.cau.ac.kr) GraphQL newsList 응답."""
+    out = []
+    for it in (data.get("data") or {}).get("newsList") or []:
+        nid = it.get("id")
+        if nid is None:
+            continue
+        created = it.get("createdAt") or ""
+        d = None
+        if created:
+            try:
+                d = datetime.fromisoformat(created.replace("Z", "+00:00")).astimezone(KST).date()
+            except ValueError:
+                d = None
+        out.append(Notice(id=f"artech-{nid}", source="예술공학부", title=_clean_title(it.get("title", "")),
+                          url=f"{ARTECH_BASE}/news/{nid}", date=d, pinned=bool(it.get("isNotice"))))
+    return out
+
+
+def html_to_text(html: str, limit: int = 1200) -> str:
+    text = BeautifulSoup(html or "", "html.parser").get_text(" ", strip=True)
+    return re.sub(r"\s+", " ", text)[:limit]

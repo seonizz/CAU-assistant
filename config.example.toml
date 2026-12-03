@@ -23,12 +23,22 @@ model = "qwen2.5:7b"
 
 [rainbow]
 pages = 3                 # 최신 목록 몇 쪽까지 볼지 (1쪽 = 10건)
-threshold = 7             # 관련도 몇 점 이상이면 추천할지 (0~10)
+threshold = 7             # 관련도 몇 점 이상이면 정리 메일에서 '추천'으로 올릴지 (0~10)
 max_details_per_run = 15  # 한 번 실행에 상세 페이지를 최대 몇 개 읽을지
 
+[notices]
+# e-Advisor eNotice(주요공지) 분류: 01 e-Advisor, 02 학교 홈페이지, 03 포탈, 04 학술정보원(안성),
+# 05 학술정보원(서울), 07 e-Class 과목공지, 10 레인보우 공지, 11 중앙인
+enotice_types = ["02", "07", "03", "11", "04"]
+departments = ["소프트웨어학부", "예술공학부"]   # 학과 홈페이지 공지
+threshold = 7             # 몇 점 이상이면 '꼭 볼 공지'로 올릴지
+max_details_per_run = 15  # 학과 공지 본문을 한 번에 최대 몇 개 읽을지
+
 [notify]
-due_soon_hours = 48       # 몇 시간 안 마감을 '임박'으로 볼지
-digest_hour = 8           # 이 시각 이후 첫 실행 때 하루 브리핑 메일을 보냄
+digest_interval_days = 3          # 레인보우·공지 정리 메일 주기(일)
+digest_hour = 8                   # 정리 메일은 이 시각 이후 실행에서만 보냄
+due_soon_hours = 72               # 정리 메일에 넣을 '곧 마감' 과제 범위(시간)
+instant_attendance_alert = true   # 결석·지각이 늘면 정리 메일을 기다리지 않고 바로 알림
 
 [browser]
 channel = "msedge"        # Windows에 기본 설치된 Edge 사용. 크롬이면 "chrome"

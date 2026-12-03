@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import date, datetime, timedelta
+from datetime import timedelta
 
-from .models import AcademicEvent, Assignment, CalEvent, Program
+from .models import AcademicEvent, Assignment, CalEvent
 
-COLOR = {"assignment": "11", "done": "8", "academic": "9", "program": "10"}  # 빨강·회색·파랑·초록
+COLOR = {"assignment": "11", "done": "8", "academic": "9"}  # 빨강·회색·파랑
 
 
 def event_id(kind: str, key: str) -> str:
@@ -46,35 +46,9 @@ def from_academic(e: AcademicEvent) -> CalEvent:
     )
 
 
-def from_program(p: Program) -> CalEvent | None:
-    if not p.apply_end:
-        return None
-    desc = [p.title, f"신청기간: {p.apply_start} ~ {p.apply_end}",
-            f"운영기간: {p.course_start} ~ {p.course_end}", f"마일리지: {p.mileage}",
-            f"AI 관련도: {p.score}/10 — {p.reason}", "", p.url, "", "출처: 레인보우 비교과 (자동 추천)"]
-    return CalEvent(
-        id=event_id("program", p.id),
-        summary=f"🌈 신청마감: {p.title}",
-        description="\n".join(desc),
-        all_day=True, start=p.apply_end, end=p.apply_end + timedelta(days=1),
-        # 종일 일정의 알림은 그날 00:00 기준으로 계산된다: 15시간 전 = 마감 전날 오전 9시
-        reminders_min=[15 * 60],
-        color_id=COLOR["program"], kind="program",
-    )
-
-
-def build_events(assignments, academic, recommended, today: date | None = None) -> list[CalEvent]:
-    today = today or datetime.now().date()
-    out: list[CalEvent] = []
-    for a in assignments:
-        ev = from_assignment(a)
-        # 끝난 지 30일 넘은 과제는 다시 올리지 않는다
-        if ev and ev.end.date() >= today - timedelta(days=30):
-            out.append(ev)
-    for e in academic:
-        out.append(from_academic(e))
-    for p in recommended:
-        ev = from_program(p)
-        if ev and p.apply_end >= today:
-            out.append(ev)
+def build_events(assignments, academic) -> list[CalEvent]:
+    """e-Advisor 학습일정은 기간 제한 없이 전부(마감일이 있는 것), 학사일정도 전부 캘린더에 올린다.
+    레인보우·공지는 캘린더 대신 정리 메일로 보낸다."""
+    out: list[CalEvent] = [ev for ev in (from_assignment(a) for a in assignments) if ev]
+    out += [from_academic(e) for e in academic]
     return out

@@ -80,6 +80,26 @@ class Program:
 
 
 @dataclass
+class Notice:
+    """공지사항 한 건 (e-Advisor eNotice 분류별 공지, 학과 홈페이지 공지)."""
+    id: str                     # 출처 + 글 번호(또는 링크)로 만든 고정 키
+    source: str                 # 예: "학교 홈페이지", "e-Class", "소프트웨어학부", "예술공학부"
+    title: str
+    url: str
+    date: Optional[date]
+    pinned: bool = False
+    detail: str = ""
+    score: Optional[int] = None
+    reason: str = ""
+    judged_by: str = ""
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["date"] = self.date.isoformat() if self.date else None
+        return d
+
+
+@dataclass
 class CalEvent:
     """캘린더에 넣을 일정(구글 캘린더와 ics 공용)."""
     id: str                     # 구글 이벤트 ID 규칙(0-9a-v)에 맞춘 고정 ID

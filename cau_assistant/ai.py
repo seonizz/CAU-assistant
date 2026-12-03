@@ -11,7 +11,7 @@ import re
 
 import requests
 
-from .models import Program
+from .models import Notice, Program
 
 log = logging.getLogger(__name__)
 
@@ -113,8 +113,9 @@ def judge_programs(llm: Ollama | None, profile: str, campus: str, programs: list
             keyword_judge(p)
 
 
-BRIEF_SYSTEM = """너는 대학생의 학사 비서다. 주어진 목록만 근거로, 오늘 챙길 일을 한국어 3~4문장으로 요약한다.
-마감이 가까운 순서로, 과목명과 마감 날짜를 정확히 쓴다. 목록에 없는 내용은 지어내지 않는다. 인사말은 쓰지 않는다."""
+BRIEF_SYSTEM = """너는 대학생의 학사 비서다. 주어진 목록만 근거로, 지난 며칠의 소식과 앞으로 챙길 일을 한국어 4~5문장으로 정리한다.
+가장 중요한 공지와 추천 비교과를 먼저, 그다음 마감이 가까운 과제를 쓴다. 날짜와 이름은 목록 그대로 정확히 쓴다.
+목록에 없는 내용은 지어내지 않는다. 인사말은 쓰지 않는다."""
 
 
 def write_briefing(llm: Ollama | None, facts: str) -> str:
@@ -126,3 +127,45 @@ def write_briefing(llm: Ollama | None, facts: str) -> str:
     except Exception as e:  # noqa: BLE001
         log.warning("브리핑 생성 실패: %s", e)
         return ""
+
+
+NOTICE_SCHEMA = {
+    "type": "object",
+    "properties": {"score": {"type": "integer", "minimum": 0, "maximum": 10}, "reason": {"type": "string"}},
+    "required": ["score", "reason"],
+}
+
+NOTICE_SYSTEM = """너는 대학생에게 꼭 필요한 공지를 골라 주는 도우미다. 학생 정보와 공지 하나를 읽고 JSON으로만 답한다.
+- score: 이 학생이 놓치면 안 되는 정도 (0~10 정수).
+  수강·등록·졸업요건·복수전공·휴학/복학 같은 학사 필수 안내, 듣는 과목의 공지, 진로와 직결된 모집(인턴·대회·연구·장학)은 높게.
+  다른 캠퍼스 전용 시설 안내, 다른 전공 전용 행사, 단순 홍보는 낮게.
+- reason: 판단 이유를 한국어 한 문장(40자 이내)으로.
+"""
+
+NOTICE_KEYWORDS_HIGH = ["수강", "등록", "졸업", "복수전공", "다전공", "휴학", "복학", "장학", "인턴", "현장실습",
+                        "해커톤", "공모전", "연구생", "시험", "성적", "임베디드", "보안", "시스템", "SW", "소프트웨어"]
+
+
+def _notice_keyword(n: Notice) -> None:
+    hits = [k for k in NOTICE_KEYWORDS_HIGH if k.lower() in f"{n.title} {n.detail}".lower()]
+    base = 6 if n.source in ("e-Class 과목공지", "소프트웨어학부", "예술공학부") else 3
+    n.score = min(10, base + 2 * len(hits))
+    n.reason = f"키워드: {', '.join(hits[:3])}" if hits else f"{n.source} 공지"
+    n.judged_by = "keyword"
+
+
+def judge_notices(llm: Ollama | None, profile: str, campus: str, notices: list[Notice]) -> None:
+    for n in notices:
+        if llm is None:
+            _notice_keyword(n)
+            continue
+        prompt = (f"[학생 정보]\n{profile}\n소속 캠퍼스: {campus}\n\n[공지]\n출처: {n.source}\n"
+                  f"제목: {n.title}\n게시일: {n.date}\n본문 일부: {n.detail or '(없음)'}")
+        try:
+            data = json.loads(llm.chat(NOTICE_SYSTEM, prompt, NOTICE_SCHEMA))
+            n.score = max(0, min(10, int(data.get("score", 0))))
+            n.reason = str(data.get("reason", "")).strip()[:80]
+            n.judged_by = f"ollama:{llm.model}"
+        except Exception as e:  # noqa: BLE001
+            log.warning("공지 판단 실패(%s) → 키워드로 대체: %s", n.title, e)
+            _notice_keyword(n)

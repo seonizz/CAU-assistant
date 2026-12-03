@@ -140,6 +140,12 @@ class CauSession:
             raise RuntimeError(f"POST {url} → {resp.status}")
         return resp
 
+    def post_json(self, url: str, payload: dict):
+        resp = self.context.request.post(url, data=payload, headers={"Content-Type": "application/json"})
+        if not resp.ok:
+            raise RuntimeError(f"POST {url} → {resp.status}")
+        return resp.json()
+
     def get(self, url: str):
         resp = self.context.request.get(url)
         if not resp.ok:

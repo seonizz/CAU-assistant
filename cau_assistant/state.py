@@ -8,11 +8,13 @@ from .config import DATA
 
 PATH = DATA / "state.json"
 DEFAULT = {
-    "seen_programs": {},        # lecturegroupid → {title, score, notified}
+    "seen_programs": {},        # lecturegroupid → 제목·점수·이유 등(이미 AI로 판단한 비교과)
+    "seen_notices": {},         # 공지 키 → 제목·출처·점수·이유
+    "pending": {"programs": [], "notices": [], "assignments": [], "attendance_changes": []},  # 다음 정리 메일 대기
     "known_assignments": [],    # 이미 본 과제 키
     "attendance": {},           # 과목번호 → {"전자출결": {"결석": n, "지각": n}, ...}
     "google": {},               # calendar_id, fingerprints
-    "last_digest_date": "",
+    "last_digest_at": "",       # 마지막 정리 메일 시각(ISO)
     "last_login_alert": "",
 }
 
