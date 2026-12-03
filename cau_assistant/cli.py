@@ -141,8 +141,12 @@ def cmd_run(cfg, args):
     if res.digest:
         print(f"정리 메일: 이번 실행에 보냄 (꼭 볼 공지 {len(res.digest.important_notices)}, "
               f"추천 비교과 {len(res.digest.recommended)}, 곧 마감 {len(res.digest.due_soon)})")
+    elif ead is None and programs is None and notices is None:
+        print("정리 메일: 수집된 내용이 없어 만들지 않음")
     else:
         print("정리 메일: 아직 주기가 안 됨")
+    for _, m in errors:
+        print(f"  ⚠ {m}")
     for m in res.instant_attendance:
         print(f"  🚨 {m}")
 

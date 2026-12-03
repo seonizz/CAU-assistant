@@ -123,7 +123,8 @@ def process(cfg, state: dict, ead: dict | None, programs: list[Program] | None, 
     instant = att_changes if cfg.instant_attendance_alert else []
 
     digest = None
-    if digest_due(cfg, state, now, force_digest):
+    collected_any = ead is not None or programs is not None or notices is not None
+    if collected_any and digest_due(cfg, state, now, force_digest):
         digest = build_digest(cfg, state, assignments, now, llm)
 
     return Result(events=cal_events, digest=digest, instant_attendance=instant,

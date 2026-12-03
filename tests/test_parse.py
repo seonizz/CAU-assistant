@@ -188,3 +188,10 @@ def test_digest_every_three_days_and_accumulates():
     all_titles = [n["title"] for n in r3.digest.important_notices] + [n["title"] for v in r3.digest.other_notices.values() for n in v]
     assert any("복수전공 신청" in t for t in all_titles)
     assert r3.digest.attendance_changes[0].endswith("지각 1회 → 2회")
+
+
+def test_no_digest_when_nothing_collected():
+    # 로그인 실패 등으로 아무것도 못 모았으면 빈 정리 메일을 보내지 않고, 주기도 소모하지 않는다
+    state = _empty_state()
+    res = pipeline.process(_cfg(), state, None, None, None, None, datetime(2026, 12, 3, 17, 0, tzinfo=KST))
+    assert res.digest is None and state["last_digest_at"] == ""

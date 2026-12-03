@@ -12,6 +12,7 @@ from playwright.sync_api import TimeoutError as PWTimeout
 from playwright.sync_api import sync_playwright
 
 from .config import DATA, Config
+from .parse import is_rainbow_auth_error
 
 log = logging.getLogger(__name__)
 
@@ -78,16 +79,40 @@ class CauSession:
             self._pw.stop()
 
     # ------------------------------------------------------------ 로그인 확인
+    # 로그인 여부는 '지금 보이는 탭의 주소'가 아니라 '이 브라우저의 쿠키로 요청했을 때 로그인 화면으로
+    # 튕기는지'로 판단한다. 그래서 사용자가 어느 탭에서 로그인하든, 로그인 후 다른 페이지로 가든 인식된다.
+    def eadvisor_logged_in(self) -> bool:
+        resp = self.context.request.get(f"{EADV}/main/main.do")
+        return resp.ok and "loginForm" not in resp.url
+
+    def rainbow_logged_in(self) -> bool:
+        resp = self.context.request.get(RAINBOW_LIST)
+        return resp.ok and not is_rainbow_auth_error(resp.url, resp.text())
+
+    def _browser_alive(self) -> bool:
+        try:
+            return self.browser.is_connected() and any(not p.is_closed() for p in self.context.pages)
+        except Exception:  # noqa: BLE001
+            return False
+
     def _wait_user_login(self, check, what: str, start_url: str, interactive: bool):
         if not interactive:
             raise LoginRequired(f"{what} 세션이 만료되었습니다.")
         if self.headless:
             self._reopen_headed()
         self.page.goto(start_url)
-        print(f"\n[로그인 필요] 열린 브라우저 창에서 {what}에 직접 로그인해 주세요."
-              f" ({self.cfg.login_timeout_sec}초 동안 기다립니다)")
+        try:
+            self.page.bring_to_front()
+        except Exception:  # noqa: BLE001
+            pass
+        print(f"\n[로그인 필요] 이 프로그램이 새로 띄운 Edge 창에서 {what}에 직접 로그인해 주세요."
+              f"\n  - 주소창 아래에 '자동화된 테스트 소프트웨어에 의해 제어되고 있습니다' 문구가 있는 창입니다."
+              f"\n  - 평소 쓰는 Edge에서 로그인하면 인식되지 않습니다. 작업 표시줄에서 Edge 창을 하나 더 찾아보세요."
+              f"\n  - 로그인이 끝날 때까지 그 창을 닫지 마세요. ({self.cfg.login_timeout_sec}초 동안 기다립니다)")
         deadline = time.time() + self.cfg.login_timeout_sec
         while time.time() < deadline:
+            if not self._browser_alive():
+                raise LoginRequired(f"{what} 로그인 창이 닫혔습니다. 다시 실행해 주세요.")
             try:
                 if check():
                     self.save_state()
@@ -96,36 +121,26 @@ class CauSession:
             except Exception:  # noqa: BLE001  페이지 이동 중 오류는 무시하고 다시 확인
                 pass
             time.sleep(2)
-        raise LoginRequired(f"{what} 로그인을 {self.cfg.login_timeout_sec}초 안에 하지 않았습니다.")
+        raise LoginRequired(f"{what} 로그인을 {self.cfg.login_timeout_sec}초 안에 확인하지 못했습니다.")
 
     def ensure_eadvisor(self, interactive: bool = True):
-        self.page.goto(f"{EADV}/main/main.do", wait_until="domcontentloaded")
-        if "loginForm" not in self.page.url:
+        if self.eadvisor_logged_in():
             return
-
-        def ok():
-            return "/main/main.do" in self.page.url or "/learningSupport/" in self.page.url
-
-        self._wait_user_login(ok, "e-Advisor", f"{EADV}/login/loginForm.do", interactive)
+        self._wait_user_login(self.eadvisor_logged_in, "e-Advisor", f"{EADV}/login/loginForm.do", interactive)
 
     def ensure_rainbow(self, interactive: bool = True):
-        self.page.goto(RAINBOW_LIST, wait_until="domcontentloaded")
-        if not self._rainbow_blocked():
+        if self.rainbow_logged_in():
             return
-
-        def ok():
-            if "lectureList" not in self.page.url:
-                return False
-            return not self._rainbow_blocked()
-
-        self._wait_user_login(ok, "레인보우시스템", RAINBOW_LIST, interactive)
-        self.page.goto(RAINBOW_LIST, wait_until="domcontentloaded")
-
-    def _rainbow_blocked(self) -> bool:
-        url = self.page.url
-        if "autherror" in url or "loginnew" in url:
-            return True
-        return self.page.locator('a[href*="lecturegroupid="]').count() == 0
+        # e-Advisor에 로그인돼 있으면 e-Advisor의 레인보우 바로가기 주소로 자동 연결(통합 로그인)되는지 먼저 시도
+        try:
+            self.page.goto("https://rainbow.cau.ac.kr/index.jsp?prevurl=https://rainbow.cau.ac.kr",
+                           wait_until="domcontentloaded")
+            if self.rainbow_logged_in():
+                self.save_state()
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        self._wait_user_login(self.rainbow_logged_in, "레인보우시스템", RAINBOW_LIST, interactive)
 
     # ------------------------------------------------------------ 요청 도우미
     def goto(self, url: str):
