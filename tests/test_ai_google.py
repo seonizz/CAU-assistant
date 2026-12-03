@@ -133,3 +133,31 @@ def test_gmail_message_is_utf8_html():
     assert msg["To"] == "me@gmail.com"
     assert str(make_header(decode_header(msg["Subject"]))) == "[CAU 학사 비서] 12/06(일) 정리 · 꼭 볼 공지 2"
     assert msg.get_content_type() == "text/html" and "한글 본문" in msg.get_payload(decode=True).decode("utf-8")
+
+
+class FakeQwen35(FakeOllama):
+    """설치된 모델이 qwen3.5:4b뿐이고, 답에 <think> 블록과 ```json 표시가 섞여 오는 경우."""
+    def do_GET(self):
+        self._send({"models": [{"name": "nomic-embed-text:latest"}, {"name": "qwen3.5:4b"}]})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        CALLS.append(body)
+        n = body["messages"][1]["content"].count("\n\n[") + 1
+        items = [{"i": i, "score": 7, "reason": "관련"} for i in range(n)]
+        txt = "<think>\n음, 학생 정보를 보면...\n</think>\n\n```json\n" + json.dumps({"results": items}, ensure_ascii=False) + "\n```"
+        self._send({"message": {"content": txt}})
+
+
+def test_auto_model_and_thinking_output():
+    CALLS.clear()
+    srv = HTTPServer(("127.0.0.1", 0), FakeQwen35)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    llm = ai.Ollama(f"http://127.0.0.1:{srv.server_port}", "qwen2.5:7b")   # 설정은 2.5인데 설치된 건 3.5
+    assert llm.available() and llm.model == "qwen3.5:4b"
+    ns = _notices(3)
+    ai.judge_notices(llm, "프로필", "다빈치", ns)
+    srv.shutdown()
+    assert CALLS[-1]["model"] == "qwen3.5:4b"
+    assert all(n.judged_by == "ollama:qwen3.5:4b" and n.score == 7 for n in ns)
+    assert ai.strip_thinking("<think>x</think>\n요약입니다") == "요약입니다"

@@ -61,16 +61,32 @@ class Ollama:
     def __init__(self, host: str, model: str, timeout: int = 300):
         self.host, self.model, self.timeout = host, model, timeout
 
+    # 설정한 모델이 없을 때 대신 쓸 모델 우선순위(이름에 이 글자가 들어간 것)
+    PREFERRED = ("qwen3.5", "qwen3", "qwen2.5", "gemma", "llama", "exaone", "mistral")
+
     def available(self) -> bool:
+        """Ollama가 켜져 있고 쓸 모델이 있으면 True. 설정한 모델이 없으면 설치된 다른 모델로 자동 대체."""
         try:
             r = requests.get(f"{self.host}/api/tags", timeout=3)
             names = [m.get("name", "") for m in r.json().get("models", [])]
-            if not any(n == self.model or n.split(":")[0] == self.model.split(":")[0] for n in names):
-                log.warning("Ollama에 모델 %s가 없습니다. 설치된 모델: %s  →  ollama pull %s", self.model, names, self.model)
-                return False
-            return True
         except Exception:  # noqa: BLE001
             return False
+        if any(n == self.model or n == f"{self.model}:latest" for n in names):
+            return True
+        chat_models = [n for n in names if "embed" not in n.lower()]
+        for pref in self.PREFERRED:
+            for n in chat_models:
+                if pref in n.lower():
+                    log.warning("설정한 모델 %s가 없어 설치된 %s를 대신 씁니다. (config.toml의 model을 바꾸면 이 경고가 사라집니다)",
+                                self.model, n)
+                    self.model = n
+                    return True
+        if chat_models:
+            log.warning("설정한 모델 %s가 없어 설치된 %s를 대신 씁니다.", self.model, chat_models[0])
+            self.model = chat_models[0]
+            return True
+        log.warning("Ollama에 설치된 모델이 없습니다  →  ollama pull %s", self.model)
+        return False
 
     def chat(self, system: str, user: str, schema: dict | None = None) -> str:
         body = {
@@ -83,7 +99,26 @@ class Ollama:
             body["format"] = schema
         r = requests.post(f"{self.host}/api/chat", json=body, timeout=self.timeout)
         r.raise_for_status()
-        return r.json()["message"]["content"]
+        # Qwen3 계열처럼 '생각'을 하는 모델은 <think>…</think>가 답에 섞일 수 있어 제거한다
+        return strip_thinking(r.json().get("message", {}).get("content", ""))
+
+
+def strip_thinking(text: str) -> str:
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
+    return re.sub(r"^.*?</think>", "", text, flags=re.S).strip()
+
+
+def extract_json(text: str) -> dict:
+    """답에서 JSON 객체만 꺼낸다. 앞뒤에 설명이나 ```json 표시가 붙어 있어도 처리."""
+    text = strip_thinking(text)
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    start, end = text.find("{"), text.rfind("}")
+    if start >= 0 and end > start:
+        return json.loads(text[start:end + 1])
+    raise ValueError(f"JSON을 찾지 못함: {text[:80]!r}")
 
 
 # ---------------------------------------------------------------- 키워드 대체 판단
@@ -117,7 +152,7 @@ def _chunks(xs: list, n: int):
 
 def _run_batch(llm: Ollama, system: str, header: str, lines: list[str], schema: dict) -> dict[int, dict]:
     user = header + "\n\n" + "\n\n".join(f"[{i}] {t}" for i, t in enumerate(lines))
-    data = json.loads(llm.chat(system, user, schema))
+    data = extract_json(llm.chat(system, user, schema))
     out = {}
     for r in data.get("results", []):
         try:

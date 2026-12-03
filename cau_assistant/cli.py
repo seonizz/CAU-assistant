@@ -61,15 +61,18 @@ def cmd_login(cfg, args):
 def cmd_test_ollama(cfg, args):
     llm = ai.Ollama(cfg.ollama_host, cfg.ollama_model)
     if not llm.available():
-        print(f"실패: {cfg.ollama_host} 에서 모델 '{cfg.ollama_model}'을 찾지 못했습니다."
-              f"\n  → Ollama 실행 여부 확인, `ollama pull {cfg.ollama_model}`")
+        print(f"실패: {cfg.ollama_host} 에 연결할 수 없거나 설치된 모델이 없습니다."
+              f"\n  → Ollama 앱 실행 여부 확인, `ollama pull {cfg.ollama_model}`")
         return 1
     from .models import Program
     p = Program(id="t", no="0", title="[SW중심대학] 임베디드 리눅스 디바이스 드라이버 실습 캠프", url="",
                 apply_start=None, apply_end=None, course_start=None, course_end=None,
                 detail="대상: 다빈치캠퍼스 학부생. 라즈베리파이로 GPIO 드라이버 작성 실습.")
     ai.judge_programs(llm, cfg.profile, cfg.campus, [p])
-    print(f"성공: {cfg.ollama_model} → 관련도 {p.score}/10, 신청가능 {p.eligible}, 이유: {p.reason}")
+    if p.judged_by == "keyword":
+        print(f"실패: {llm.model}가 형식에 맞는 답을 주지 않아 키워드로 대체됐습니다. data/run.log를 확인하세요.")
+        return 1
+    print(f"성공: {llm.model} → 관련도 {p.score}/10, 신청가능 {p.eligible}, 이유: {p.reason}")
     return 0
 
 
@@ -85,7 +88,8 @@ def cmd_check(cfg, args):
     print("CAU 학사 비서 점검")
     row("@" in cfg.email and "your.name" not in cfg.email, f"알림 받을 메일: {cfg.email}", "config.toml의 email을 본인 Gmail로")
     llm = ai.Ollama(cfg.ollama_host, cfg.ollama_model)
-    row(llm.available(), f"Ollama 모델 {cfg.ollama_model}",
+    ok = llm.available()
+    row(ok, f"Ollama 모델 {llm.model}",
         f"Ollama 앱 실행 후 `ollama pull {cfg.ollama_model}` (없어도 키워드 판단으로 동작)")
     row(cfg.google_credentials.exists(), f"구글 OAuth 파일 {cfg.google_credentials.name}", "설치 안내 4단계")
     from .google_api import TOKEN
