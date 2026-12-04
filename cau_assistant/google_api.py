@@ -48,7 +48,7 @@ def get_credentials(client_file: Path, interactive: bool = True) -> Credentials:
     if not interactive:
         raise RuntimeError("구글 인증이 필요합니다. `python -m cau_assistant google-auth`를 실행하세요.")
     if not client_file.exists():
-        raise SystemExit(f"{client_file} 파일이 없습니다. README의 'Google Cloud 설정'을 따라 받아 두세요.")
+        raise SystemExit(f"{client_file} 파일이 없습니다. docs/setup.md의 'Google Cloud 설정'을 따라 받아 두세요.")
     flow = InstalledAppFlow.from_client_secrets_file(str(client_file), SCOPES)
     creds = flow.run_local_server(port=0, prompt="consent")
     TOKEN.write_text(creds.to_json(), encoding="utf-8")
