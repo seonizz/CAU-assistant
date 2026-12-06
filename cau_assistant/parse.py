@@ -278,15 +278,23 @@ def parse_cse_list(html: str) -> list[Notice]:
 
 
 def parse_cse_detail(html: str, limit: int = 1200) -> str:
+    """소프트웨어학부 글 본문. 실제 구조: .board > .header(제목·조회수), .detail(첨부 + 본문),
+    table.prev-next-article(이전글·다음글), form#listpage_form(아래 목록). 본문은 .detail만 읽는다."""
     soup = BeautifulSoup(html, "html.parser")
     for s in soup(["script", "style"]):
         s.decompose()
+    body = soup.select_one(".board .detail")
+    if body is not None:
+        return re.sub(r"\s+", " ", body.get_text(" ", strip=True))[:limit].strip()
+    # 구조가 바뀐 경우: 조회수 뒤부터 이전글·목록 앞까지
     root = soup.select_one(".board") or soup.body or soup
+    for extra in root.select(".prev-next-article, #listpage_form, .buttons"):
+        extra.decompose()
     text = re.sub(r"\s+", " ", root.get_text(" ", strip=True))
     i = text.find("조회수")
     if i >= 0:
         text = re.sub(r"^조회수:\s*[\d,]+\s*", "", text[i:])
-    return text[:limit].strip()
+    return text.split(" 이전글 ")[0][:limit].strip()
 
 
 def parse_artech_list(data: dict) -> list[Notice]:

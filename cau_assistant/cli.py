@@ -59,20 +59,37 @@ def cmd_login(cfg, args):
 
 
 def cmd_test_ollama(cfg, args):
+    """실제 실행과 같은 방식(묶음 판단)으로 로컬 AI를 시험한다."""
+    import time
+    from datetime import date
     llm = ai.Ollama(cfg.ollama_host, cfg.ollama_model)
     if not llm.available():
         print(f"실패: {cfg.ollama_host} 에 연결할 수 없거나 설치된 모델이 없습니다."
               f"\n  → Ollama 앱 실행 여부 확인, `ollama pull {cfg.ollama_model}`")
         return 1
-    from .models import Program
+    from .models import Notice, Program
+    samples = [("예술공학부", "2026-동계 계절학기 추가 수강신청 안내 (~12.15)"),
+               ("학교 홈페이지", "2027학년도 1학기 재입학 신청 안내"),
+               ("e-Class 과목공지", "[운영체제] 기말 프로젝트 제출 방법 안내"),
+               ("학교 홈페이지", "11월 4주차 베스트셀러 도서 안내"),
+               ("소프트웨어학부", "임베디드 리눅스 학부연구생 모집")]
+    ns = [Notice(id=str(i), source=src, title=t, url="", date=date.today()) for i, (src, t) in enumerate(samples)]
     p = Program(id="t", no="0", title="[SW중심대학] 임베디드 리눅스 디바이스 드라이버 실습 캠프", url="",
                 apply_start=None, apply_end=None, course_start=None, course_end=None,
-                detail="대상: 다빈치캠퍼스 학부생. 라즈베리파이로 GPIO 드라이버 작성 실습.")
+                detail="대상 모든 캠퍼스 > 모든 대학 > 모든 학부(과) > 모든 학년 > 모든 대상 선발방식 선착순 "
+                       "강좌내용 라즈베리파이로 GPIO 드라이버 작성 실습.")
+    t0 = time.time()
+    ai.judge_notices(llm, cfg.profile, cfg.campus, ns)
     ai.judge_programs(llm, cfg.profile, cfg.campus, [p])
-    if p.judged_by == "keyword":
-        print(f"실패: {llm.model}가 형식에 맞는 답을 주지 않아 키워드로 대체됐습니다. data/run.log를 확인하세요.")
+    secs = time.time() - t0
+    for n in ns:
+        print(f"  {n.score:>2}/10  [{n.source}] {n.title}\n         {n.reason}  ({n.judged_by})")
+    print(f"  {p.score:>2}/10  [비교과] {p.title}\n         {p.reason}  ({p.judged_by}, 신청가능 {p.eligible})")
+    by_ai = sum(1 for x in ns + [p] if x.judged_by.startswith("ollama"))
+    if by_ai < len(ns) + 1:
+        print(f"실패: {len(ns) + 1}건 중 {by_ai}건만 {llm.model}가 판단했습니다(나머지는 키워드). data/run.log를 확인하세요.")
         return 1
-    print(f"성공: {llm.model} → 관련도 {p.score}/10, 신청가능 {p.eligible}, 이유: {p.reason}")
+    print(f"성공: {llm.model}가 6건을 모두 판단했습니다 ({secs:.0f}초).")
     return 0
 
 

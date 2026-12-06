@@ -33,7 +33,7 @@ cli.cmd_run
 | `collect.py` | 실제 요청을 보내 수집. `ENOTICE_TYPES` 분류 코드표 |
 | `parse.py` | 응답 JSON/HTML → 자료형. 네트워크 없음. 접속 주소 상수(`CAU_EADV_BASE` 등 환경 변수로 테스트 때 교체) |
 | `models.py` | `Assignment`, `AcademicEvent`, `Attendance`, `Program`, `Notice`, `CalEvent` |
-| `ai.py` | Ollama 클라이언트(설치 모델 자동 선택, `<think>` 제거, JSON 추출), 묶음 판단(공지 10건·비교과 5건), 키워드 대체 판단, 요약 |
+| `ai.py` | Ollama 클라이언트(설치 모델 자동 선택, `think: false`, `num_ctx` 8192, 빈 답이면 오류), 묶음 판단(공지 5건·비교과 5건, 답 형식이 틀리면 반으로 나눠 다시 물음), 모델 답을 글과 대조해 고치는 규칙(`apply_notice_result`, `apply_program_result`), 키워드 대체 판단, 요약 |
 | `pipeline.py` | 판단 대상 선별, 대기 목록, 정리 메일 주기(날짜 기준 3일 + `digest_hour` 이후), `Digest` |
 | `events.py` | 캘린더 일정 변환. 이벤트 ID는 `cau` + sha1 32자(구글 ID 규칙 0-9a-v) |
 | `google_api.py` | OAuth(`calendar.app.created`, `gmail.send`만), 캘린더 생성·동기화(같은 ID 409면 update, 내용 지문이 같으면 건너뜀), Gmail 발송 |
@@ -60,9 +60,20 @@ cli.cmd_run
 
 ## 테스트
 
-`python -m pytest -q` — 18개.
+`python -m pytest -q` — 27개.
 - `tests/test_parse.py`: 파서·파이프라인·정리 메일 주기
 - `tests/test_ai_google.py`: 가짜 Ollama로 묶음 판단·대체·모델 자동 선택·`<think>` 처리, 가짜 HTTP로 캘린더 동기화·Gmail MIME
+- `tests/test_ai_judging.py`: 실제 Ollama에서 확인한 문제 재현(생각 끄기, 빈 답이면 묶음 나누기, 재입학·캠퍼스 대상 규칙, 소프트웨어학부 본문 범위)
 - `tests/test_integration.py` + `tests/fake_cau.py`: 가짜 e-Advisor·레인보우·학과 서버 + 실제 Playwright 브라우저로
   `run --dry-run` 전체 실행(로그인 감지 → 수집 → 결과 파일 → 두 번째 실행 세션 재사용).
   Playwright chromium이 없으면 건너뜀(`python -m playwright install chromium`).
+
+## AI 판단 방식 (2026-12-07부터)
+
+1. 모델은 공지마다 `kind`(해당없음/수강과목/학사필수/진로직결/일반) → `reason` → `score` 순서로 답한다. 비교과는 `eligible`과 `kind`(해당없음/진로직결/도움/일반).
+2. 코드는 글에서 확인할 수 있는 것만 다시 본다. 고친 항목은 `judged_by`가 `ollama:<모델>+규칙`이 되고 이유가 규칙 문장으로 바뀐다.
+   - 제목에 재입학·편입·전과·신입생·졸업대상자가 있고 `profile`에 그 낱말이 없으면 2점 이하(4학년이라고 적으면 졸업은 제외)
+   - 출처가 e-Class 과목공지면 8점 이상
+   - "학사필수"인데 학사 낱말(`ACADEMIC_WORDS`)이 없거나, "진로직결"인데 진로 낱말(`CAREER_WORDS`)이 없으면 5점(비교과는 6점)으로 낮춤
+   - 비교과 상세의 `대상 캠퍼스 > …` 줄이나 제목 `[서울]`이 내 캠퍼스가 아니면 신청 불가, 대상 제한이 글에 없는데 모델이 불가라고 하면 가능으로 고침
+3. 연결 오류·시간 초과는 다시 묻지 않고 그 묶음만 키워드로 대체한다.

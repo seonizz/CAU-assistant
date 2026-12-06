@@ -54,7 +54,8 @@ notepad config.toml
 3. 확인: `python -m cau_assistant test-ollama`
 
 Ollama가 없어도 도구는 멈추지 않고 **키워드 점수**로 대신 판단합니다.
-AI는 공지 10건, 비교과 5건씩 **묶어서** 판단하고, 마감된 비교과·일주일 넘은 공지는 판단하지 않아서 첫 실행도 몇 분 안에 끝납니다.
+AI는 공지와 비교과를 5건씩 **묶어서** 판단하고, 마감된 비교과·일주일 넘은 공지는 판단하지 않아서 첫 실행도 AI 판단은 1~2분이면 끝납니다.
+`test-ollama`는 실제 실행과 같은 방식으로 6건을 판단해 점수·이유를 보여 줍니다. "성공: … 6건을 모두 판단"이 나오면 정상입니다.
 
 ## 3. 시험 실행 (구글 설정 전에 가능)
 
@@ -140,6 +141,7 @@ powershell -ExecutionPolicy Bypass -File .\register_task.ps1
 | `[로그인 필요]`에서 계속 기다림 | 평소 쓰는 Edge에서 로그인함 | 프로그램이 띄운 창(주소창 아래 "자동화된 테스트 소프트웨어에 의해 제어되고 있습니다")에서 로그인 |
 | `TargetClosedError` | 프로그램이 띄운 창을 닫음 | 다시 실행, 끝날 때까지 창을 닫지 않기 |
 | Ollama 경고 "키워드 판단으로 대신합니다" | Ollama 앱이 꺼져 있거나 모델 없음 | Ollama 앱 실행, `ollama list` 확인, 없으면 `ollama pull qwen3.5:4b` |
+| `last_run.json`의 `judged_by`가 대부분 `keyword` | 예전 버전: 모델의 "생각"이 토큰을 다 써서 답이 비었음 | `git pull` 후 `python -m cau_assistant test-ollama` |
 | ollama.com의 "Let's get you set up" 화면 | 웹사이트 가입 안내일 뿐 | 필요 없음. "Run a model locally"의 설치 명령만 PowerShell에서 실행 |
 | `ollama run`을 했더니 `>>> Send a message` | 채팅 모드 | `/bye`로 나오기. 모델 받기만 하려면 `ollama pull` |
 

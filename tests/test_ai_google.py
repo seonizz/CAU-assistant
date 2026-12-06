@@ -75,18 +75,19 @@ def test_batches_reduce_calls():
     ai.judge_programs(llm, "프로필", "다빈치", ps)
     ai.judge_notices(llm, "프로필", "다빈치", ns)
     srv.shutdown()
-    assert len(CALLS) == 3 + 3                               # 12건 → 5·5·2, 23건 → 10·10·3
+    assert len(CALLS) == 3 + 5                               # 12건 → 5·5·2, 23건 → 5·5·5·5·3
     assert all(p.judged_by == "ollama:qwen2.5:7b" and p.score == 8 and p.eligible for p in ps)
     assert all(n.judged_by == "ollama:qwen2.5:7b" for n in ns)
     assert ns[22].reason == "테스트 2"                        # 세 번째 묶음의 2번 = 전체 22번
 
 
-def test_partial_and_garbage_fall_back_to_keywords():
+def test_partial_is_asked_again_and_garbage_falls_back_to_keywords():
     srv, llm = _server("partial")
     ps = _programs(3)
     ai.judge_programs(llm, "프로필", "다빈치", ps)
     srv.shutdown()
-    assert [p.judged_by for p in ps] == ["ollama:qwen2.5:7b", "keyword", "ollama:qwen2.5:7b"]
+    # 한 건이 빠진 답: 빠진 건만 한 번 더 물어서 채운다 (예전에는 키워드로 대체)
+    assert [p.judged_by for p in ps] == ["ollama:qwen2.5:7b"] * 3
     srv, llm = _server("garbage")
     ns = _notices(2)
     ai.judge_notices(llm, "프로필", "다빈치", ns)
